@@ -91,6 +91,7 @@ class ClientSettings(BaseModel):
     tv_panel_active_tab: Literal['Program', 'Channel', 'Comment', 'Twitter'] = 'Program'
     video_panel_active_tab: Literal['RecordedProgram', 'Series', 'Comment', 'Twitter'] = 'RecordedProgram'
     video_watched_history_max_count: Annotated[int, PositiveInt] = 50
+    video_cm_auto_skip: bool = True
     video_show_partially_recorded_label: bool = False
     video_show_mylist_add_button: bool = False
     video_show_home_mylist: bool = False

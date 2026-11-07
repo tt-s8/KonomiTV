@@ -84,6 +84,7 @@ export interface ILocalClientSettings extends IClientSettings {
     tv_panel_active_tab: 'Program' | 'Channel' | 'Comment' | 'Twitter';
     video_panel_active_tab: 'RecordedProgram' | 'Series' | 'Comment' | 'Twitter';
     video_watched_history_max_count: number;
+    video_cm_auto_skip: boolean;
     video_show_partially_recorded_label: boolean;
     video_show_mylist_add_button: boolean;
     video_show_home_mylist: boolean;
@@ -245,6 +246,8 @@ export const ILocalClientSettingsDefault: ILocalClientSettings = {
     // 視聴履歴の保持件数 (Default: 50件)
     // この値を超えると、最も古い視聴履歴から自動的に削除される
     video_watched_history_max_count: 50,
+    // 録画番組の CM 区間を自動でスキップする (Default: オン)
+    video_cm_auto_skip: true,
     // 録画番組一覧に「⚠️ 一部のみ録画」の表示を出すか (Default: 出さない)
     video_show_partially_recorded_label: false,
     // 録画番組一覧の右側に、マイリストへの追加ボタン (+) を出すか (Default: 出さない)
@@ -421,6 +424,7 @@ export const SYNCABLE_SETTINGS_KEYS: (keyof IClientSettings)[] = [
     'tv_panel_active_tab',
     'video_panel_active_tab',
     'video_watched_history_max_count',
+    'video_cm_auto_skip',
     'video_show_partially_recorded_label',
     'video_show_mylist_add_button',
     'video_show_home_mylist',

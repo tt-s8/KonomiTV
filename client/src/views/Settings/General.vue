@@ -150,6 +150,16 @@
                 </v-text-field>
             </div>
             <div class="settings__item settings__item--switch">
+                <label class="settings__item-heading" for="video_cm_auto_skip">録画番組の CM を自動でスキップする</label>
+                <label class="settings__item-label" for="video_cm_auto_skip">
+                    CM 区間が分かっている録画番組では、CM に入ると本編の続きまで自動で飛ばします。デフォルトはオンです。<br>
+                    スキップした直後に表示される［戻る］を押すと、CM の頭に戻れます。<br>
+                </label>
+                <v-switch class="settings__item-switch" color="primary" id="video_cm_auto_skip" hide-details
+                    v-model="settingsStore.settings.video_cm_auto_skip">
+                </v-switch>
+            </div>
+            <div class="settings__item settings__item--switch">
                 <label class="settings__item-heading" for="video_show_partially_recorded_label">録画番組一覧に「一部のみ録画」を表示する</label>
                 <label class="settings__item-label" for="video_show_partially_recorded_label">
                     チューナー不足などで番組の一部だけが録画されたとき、録画番組一覧に「⚠️ 一部のみ録画」と表示します。デフォルトはオフです。<br>

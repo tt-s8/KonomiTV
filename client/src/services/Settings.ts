@@ -54,6 +54,7 @@ export interface IClientSettings {
     tv_panel_active_tab: 'Program' | 'Channel' | 'Comment' | 'Twitter';
     video_panel_active_tab: 'RecordedProgram' | 'Series' | 'Comment' | 'Twitter';
     video_watched_history_max_count: number;
+    video_cm_auto_skip: boolean;
     video_show_partially_recorded_label: boolean;
     video_show_mylist_add_button: boolean;
     video_show_home_mylist: boolean;
