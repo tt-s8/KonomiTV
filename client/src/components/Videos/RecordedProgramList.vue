@@ -1,6 +1,6 @@
 <template>
     <div class="recorded-program-list" :class="{'recorded-program-list--show-sort': !hideSort}">
-        <div class="recorded-program-list__header" v-if="!hideHeader">
+        <div class="recorded-program-list__header" v-if="!hideHeader" :class="{'recorded-program-list__header--wrap': $slots.actions !== undefined}">
             <h2 class="recorded-program-list__title">
                 <div v-if="showBackButton" v-ripple class="recorded-program-list__title-back" @click="$router.back()">
                     <Icon icon="fluent:chevron-left-12-filled" width="27px" />
@@ -15,6 +15,7 @@
                 </div>
             </h2>
             <div class="recorded-program-list__actions" :class="{'recorded-program-list__actions--mylist': forMylist}">
+                <slot name="actions"></slot>
                 <v-btn v-if="showViewSwitchButton"
                     icon
                     variant="text"
@@ -261,6 +262,21 @@ const getOfflineDownloadJob = (videoID: number): IOfflineDownloadJob | null => {
         min-width: 0;  // タイトルと操作ボタンの合計幅が狭い画面で親を押し広げないようにする
         @include smartphone-vertical {
             padding: 0px 8px;
+        }
+    }
+
+    // 操作ボタンを差し込むスロット (actions) があるときは、スマホ縦では操作ボタンを、タイトルの下の 2 行目に回す
+    // (タイトルと件数と操作ボタンが 1 行に収まらず、タイトルが省略されすぎるのを防ぐ)
+    &__header--wrap {
+        @include smartphone-vertical {
+            flex-wrap: wrap;
+            .recorded-program-list__title {
+                padding-bottom: 8px;
+            }
+            .recorded-program-list__actions {
+                margin-left: auto;
+                padding-bottom: 8px;
+            }
         }
     }
 

@@ -1,9 +1,9 @@
 
 import APIClient from  '@/services/APIClient';
-import { IChannel } from '@/services/Channels';
+import { ChannelType, IChannel } from '@/services/Channels';
 import Utils, { CommentUtils } from '@/utils';
 
-/** ソート順序を表す型 (desc / asc は番組の開始時刻順、file_path_asc / file_path_desc は録画ファイルのパスの自然順) */
+/** ソート順序を表す型 (desc / asc は録画開始時刻順、file_path_asc / file_path_desc は録画ファイルのパスの自然順) */
 export type SortOrder = 'desc' | 'asc' | 'file_path_asc' | 'file_path_desc';
 
 /** マイリストのソート順序を表す型 */
@@ -171,6 +171,23 @@ export interface IRecordedPrograms {
     recorded_programs: IRecordedProgram[];
 }
 
+/** 録画番組一覧の絞り込み条件を表すインターフェース */
+export interface IVideoListFilters {
+    excludeKeywords?: string[];  // 番組名にいずれかを含む録画番組を除外するキーワード
+    channelIds?: string[];  // 指定したチャンネルの録画番組のみに絞り込む (複数指定時はいずれか)
+    genres?: string[];  // 指定したジャンルの録画番組のみに絞り込む (複数指定時はいずれか) 。"大分類" か "大分類|中分類" の形式
+}
+
+/** 録画番組があるチャンネルの情報を表すインターフェース (録画番組の絞り込みの選択肢用) */
+export interface IVideoChannel {
+    id: string;
+    name: string;
+    type: ChannelType;
+    channel_number: string;
+    remocon_id: number;
+    count: number;  // このチャンネルの録画番組の件数
+}
+
 /** 録画フォルダがあるドライブ (ボリューム) のストレージ容量を表すインターフェース */
 export interface IVideoStorageUsage {
     label: string;  // ドライブ名 (Windows では E: など) またはフォルダのパス
@@ -199,6 +216,25 @@ export interface IJikkyoComments {
 class Videos {
 
     /**
+     * 録画番組があるチャンネルの一覧を、録画番組の件数つきで取得する
+     * @returns 録画番組があるチャンネルのリスト or 取得に失敗した場合は null
+     */
+    static async fetchVideoChannels(): Promise<IVideoChannel[] | null> {
+
+        // API リクエストを実行
+        const response = await APIClient.get<IVideoChannel[]>('/videos/channels');
+
+        // エラー処理
+        if (response.type === 'error') {
+            APIClient.showGenericError(response, '録画番組があるチャンネルの一覧を取得できませんでした。');
+            return null;
+        }
+
+        return response.data;
+    }
+
+
+    /**
      * 録画フォルダがあるドライブ (ボリューム) ごとのストレージ容量を取得する
      * 容量の表示は補助的な情報なので、取得に失敗してもエラーメッセージは表示しない
      * @returns ドライブごとのストレージ容量 or 取得に失敗した場合は null
@@ -222,9 +258,15 @@ class Videos {
      * @param order ソート順序 ('desc' or 'asc' or 'file_path_asc' or 'file_path_desc' or 'ids')
      * @param page ページ番号
      * @param ids 録画番組の ID のリスト
+     * @param filters 録画番組の絞り込み条件 (ids を指定したときは無視される)
      * @returns 録画番組一覧情報 or 録画番組一覧情報の取得に失敗した場合は null
      */
-    static async fetchVideos(order: SortOrder | 'ids' = 'desc', page: number = 1, ids: number[] | null = null): Promise<IRecordedPrograms | null> {
+    static async fetchVideos(
+        order: SortOrder | 'ids' = 'desc',
+        page: number = 1,
+        ids: number[] | null = null,
+        filters: IVideoListFilters | null = null,
+    ): Promise<IRecordedPrograms | null> {
 
         // API リクエストを実行
         const response = await APIClient.get<IRecordedPrograms>('/videos', {
@@ -232,6 +274,9 @@ class Videos {
                 order,
                 page,
                 ids,
+                exclude_keywords: filters?.excludeKeywords,
+                channel_ids: filters?.channelIds,
+                genres: filters?.genres,
             },
             // 録画番組の ID のリストを FastAPI が受け付ける &ids=1&ids=2&ids=3&... の形式にエンコードする
             // ref: https://github.com/axios/axios/issues/5058#issuecomment-1272107602

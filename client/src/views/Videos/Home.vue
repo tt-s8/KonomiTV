@@ -115,6 +115,14 @@ watch(() => settingsStore.settings.watched_history, async () => {
     await fetchWatchedPrograms();
 }, { deep: true });
 
+// 非表示にするキーワードの設定が変更されたとき、新着の録画番組を再取得する
+watch([
+    () => settingsStore.settings.video_hidden_keywords_enabled,
+    () => settingsStore.settings.video_hidden_keywords,
+], async () => {
+    await fetchRecentPrograms();
+}, { deep: true });
+
 // 視聴履歴の欄の表示設定が変更されたとき、表示された場合は視聴履歴の録画番組を取得する
 watch(() => settingsStore.settings.video_show_home_watched_history, async () => {
     await fetchWatchedPrograms();
@@ -122,7 +130,10 @@ watch(() => settingsStore.settings.video_show_home_watched_history, async () => 
 
 // 最近録画された番組を取得
 const fetchRecentPrograms = async () => {
-    const result = await Videos.fetchVideos('desc', 1);
+    const result = await Videos.fetchVideos('desc', 1, null, {
+        // 設定で非表示にしているキーワード (設定でオフのときは、何も非表示にしない)
+        excludeKeywords: settingsStore.settings.video_hidden_keywords_enabled ? settingsStore.settings.video_hidden_keywords : [],
+    });
     if (result) {
         recent_programs.value = result.recorded_programs.slice(0, 10);  // 最新10件のみ表示
         total_programs.value = result.total;
