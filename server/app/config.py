@@ -92,6 +92,8 @@ class ClientSettings(BaseModel):
     video_show_home_mylist: bool = False
     video_show_home_watched_history: bool = False
     # video_start_page: 同期無効
+    video_hidden_keywords_enabled: bool = True
+    video_hidden_keywords: list[str] = []
     # video_list_display_mode: 同期無効
     # tv_streaming_quality: 同期無効
     # tv_streaming_quality_cellular: 同期無効

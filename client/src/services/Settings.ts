@@ -59,6 +59,8 @@ export interface IClientSettings {
     video_show_home_mylist: boolean;
     video_show_home_watched_history: boolean;
     // video_start_page: 同期無効
+    video_hidden_keywords_enabled: boolean;
+    video_hidden_keywords: string[];
     // video_list_display_mode: 同期無効
     // tv_streaming_quality: 同期無効
     // tv_streaming_quality_cellular: 同期無効

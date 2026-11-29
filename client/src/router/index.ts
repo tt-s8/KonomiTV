@@ -3,6 +3,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 
 import useSettingsStore from '@/stores/SettingsStore';
+import useVideoFilterStore from '@/stores/VideoFilterStore';
 import Utils from '@/utils';
 
 
@@ -273,6 +274,14 @@ router.beforeResolve((to, from, next) => {
         });
     } else {
         next();
+    }
+});
+
+// 「ビデオをみる」の外 (テレビをみる・マイリスト・設定など) へ移動したときは、録画番組一覧の絞り込みを破棄する
+// 録画の再生ページなど、「ビデオをみる」の中 (/videos 以下) での移動では、絞り込みを保持する
+router.afterEach((to) => {
+    if (to.path.startsWith('/videos') === false) {
+        useVideoFilterStore().reset();
     }
 });
 

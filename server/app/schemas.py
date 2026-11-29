@@ -257,6 +257,15 @@ class VideoStorageUsage(BaseModel):
 class VideoStorageUsages(BaseModel):
     storages: list[VideoStorageUsage]
 
+class VideoChannel(BaseModel):
+    # 録画番組一覧の絞り込みで選べるチャンネル (録画番組があるチャンネルのみ)
+    id: str
+    name: str
+    type: Literal['GR', 'BS', 'CS', 'CATV', 'SKY', 'BS4K']
+    channel_number: str
+    remocon_id: int
+    count: int  # このチャンネルの録画番組の件数
+
 class OfflineVideoStreamMetadata(BaseModel):
     # 保存対象の録画番組 ID
     video_id: int

@@ -89,6 +89,8 @@ export interface ILocalClientSettings extends IClientSettings {
     video_show_home_mylist: boolean;
     video_show_home_watched_history: boolean;
     video_start_page: 'Home' | 'Programs';
+    video_hidden_keywords_enabled: boolean;
+    video_hidden_keywords: string[];
     video_list_display_mode: 'Thumbnail' | 'List';
     tv_streaming_quality: LiveStreamingQuality;
     tv_streaming_quality_cellular: LiveStreamingQuality;
@@ -254,6 +256,10 @@ export const ILocalClientSettingsDefault: ILocalClientSettings = {
     // 「ビデオをみる」を開いたときに最初に表示する画面 (Default: 録画番組一覧) (同期無効)
     // 録画番組一覧にしているときは、ホーム画面を経由せず、録画番組一覧 (/videos/programs) へ転送する
     video_start_page: 'Programs',
+    // 番組名に特定のキーワードを含む録画番組を非表示にするか (Default: 非表示にする。キーワードが無ければ何も非表示にならない)
+    video_hidden_keywords_enabled: true,
+    // 非表示にするキーワード (番組名にいずれかを含む録画番組を、ビデオをみるの新着の録画番組と録画番組一覧で非表示にする)
+    video_hidden_keywords: [],
     // 録画番組一覧の表示形式 (Default: サムネイル付きで表示する) (同期無効)
     // 設定画面には項目がなく、一覧の右上の切り替えボタンで変更した内容がそのまま保存され、次回以降も引き継がれる
     video_list_display_mode: 'Thumbnail',
@@ -420,6 +426,8 @@ export const SYNCABLE_SETTINGS_KEYS: (keyof IClientSettings)[] = [
     'video_show_home_mylist',
     'video_show_home_watched_history',
     // video_start_page: 同期無効
+    'video_hidden_keywords_enabled',
+    'video_hidden_keywords',
     // video_list_display_mode: 同期無効
     // tv_streaming_quality: 同期無効
     // tv_streaming_quality_cellular: 同期無効

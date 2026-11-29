@@ -158,6 +158,68 @@ async def ConvertRowToRecordedProgram(row: dict[str, Any]) -> schemas.RecordedPr
     return schemas.RecordedProgram.model_validate(recorded_program_dict)
 
 
+def BuildVideoFilterConditions(
+    exclude_keywords: list[str] | None,
+    channel_ids: list[str] | None,
+    genres: list[str] | None,
+) -> tuple[str, list[Any]]:
+    """
+    録画番組一覧の絞り込み条件 (非表示にするキーワード・チャンネル・ジャンル) から、WHERE 句に続けて書く SQL とパラメータを生成する
+    録画番組の別名は rp (recorded_programs) を前提とする。条件が1つも無いときは、空文字列と空のリストを返す
+
+    Args:
+        exclude_keywords (list[str] | None): 番組名にいずれかを含む録画番組を除外するキーワードのリスト
+            検索 (VideosSearchAPI) と同様に、英字の大文字・小文字は区別せず、% と _ はその文字自体として扱う
+        channel_ids (list[str] | None): 指定したチャンネルの録画番組のみに絞り込む (複数指定時はいずれか)
+        genres (list[str] | None): 指定したジャンルの録画番組のみに絞り込む (複数指定時はいずれか)
+            "大分類" (その大分類の配下のすべて) か "大分類|中分類" の形式で指定する
+
+    Returns:
+        tuple[str, list[Any]]: ("AND ..." の形式の SQL, プレースホルダーに渡すパラメータ)
+    """
+
+    conditions: list[str] = []
+    params: list[Any] = []
+
+    # 番組名に、非表示にするキーワードのいずれかを含む録画番組を除外する
+    for keyword in exclude_keywords or []:
+        keyword = keyword.strip().lower()
+        if keyword == '':
+            continue
+        escaped_keyword = keyword.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        conditions.append("AND COALESCE(LOWER(rp.title), '') NOT LIKE ? ESCAPE '\\'")
+        params.append(f'%{escaped_keyword}%')
+
+    # 指定したチャンネルの録画番組のみに絞り込む
+    selected_channel_ids = [channel_id for channel_id in channel_ids or [] if channel_id != '']
+    if len(selected_channel_ids) > 0:
+        conditions.append(f'AND rp.channel_id IN ({",".join(["?" for _ in selected_channel_ids])})')
+        params.extend(selected_channel_ids)
+
+    # 指定したジャンルの録画番組のみに絞り込む (番組が複数のジャンルを持つときは、いずれかが一致すれば対象)
+    genre_conditions: list[str] = []
+    genre_params: list[Any] = []
+    for genre in genres or []:
+        major, separator, middle = genre.partition('|')
+        if major == '':
+            continue
+        if separator == '':
+            # 大分類のみ: その大分類の配下のすべての中分類が対象
+            genre_conditions.append("json_extract(g.value, '$.major') = ?")
+            genre_params.append(major)
+        else:
+            genre_conditions.append("(json_extract(g.value, '$.major') = ? AND json_extract(g.value, '$.middle') = ?)")
+            genre_params.extend([major, middle])
+    if len(genre_conditions) > 0:
+        conditions.append(
+            "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(rp.genres) THEN rp.genres ELSE '[]' END) g "
+            f"WHERE {' OR '.join(genre_conditions)})"
+        )
+        params.extend(genre_params)
+
+    return ' '.join(conditions), params
+
+
 async def GetRecordedProgramIDsSortedByFilePath(
     where_clause: str,
     params: list[Any],
@@ -385,18 +447,25 @@ async def VideosAPI(
     order: Annotated[Literal['desc', 'asc', 'ids', 'file_path_asc', 'file_path_desc'], Query(description='ソート順序 (desc or asc or ids or file_path_asc or file_path_desc) 。ids を指定すると、ids パラメータで指定された順序を維持する。')] = 'desc',
     page: Annotated[int, Query(description='ページ番号。')] = 1,
     ids: Annotated[list[int] | None, Query(description='録画番組 ID のリスト。指定時は指定された ID の録画番組のみを返す。')] = None,
+    exclude_keywords: Annotated[list[str] | None, Query(description='番組名にいずれかを含む録画番組を除外するキーワードのリスト。ids 指定時は無視される。')] = None,
+    channel_ids: Annotated[list[str] | None, Query(description='指定したチャンネル ID の録画番組のみに絞り込む (複数指定時はいずれか)。ids 指定時は無視される。')] = None,
+    genres: Annotated[list[str] | None, Query(description='指定したジャンルの録画番組のみに絞り込む (複数指定時はいずれか)。\"大分類\" か \"大分類|中分類\" の形式で指定する。ids 指定時は無視される。')] = None,
 ) -> schemas.RecordedPrograms:
     """
     すべての録画番組を一度に 60 件ずつ取得する。<br>
-    order には "desc" か "asc" か "ids" か "file_path_asc" か "file_path_desc" を指定する。"desc" と "asc" は番組の開始時刻順、"file_path_asc" と "file_path_desc" は録画ファイルのパスの自然順 (数字は数値として比較する) に並べる。"ids" を指定すると、ids パラメータで指定された順序を維持する。<br>
+    order には "desc" か "asc" か "ids" か "file_path_asc" か "file_path_desc" を指定する。"desc" と "asc" は録画開始時刻順 (録画開始時刻が不明な録画は番組の開始時刻順) 、"file_path_asc" と "file_path_desc" は録画ファイルのパスの自然順 (数字は数値として比較する) に並べる。"ids" を指定すると、ids パラメータで指定された順序を維持する。<br>
     page (ページ番号) には 1 以上の整数を指定する。<br>
-    ids には録画番組 ID のリストを指定できる。指定時は指定された ID の録画番組のみを返す。
+    ids には録画番組 ID のリストを指定できる。指定時は指定された ID の録画番組のみを返す。<br>
+    exclude_keywords・channel_ids・genres で、録画番組を絞り込める (ids を指定していないときのみ有効) 。total には、絞り込んだ後の件数が入る。
     """
+
+    # 絞り込み条件 (ids が指定されているときは使わない)
+    filter_clause, filter_params = BuildVideoFilterConditions(exclude_keywords, channel_ids, genres)
 
     # 録画ファイルのパスの自然順では、条件に一致する録画番組の ID を自然順に並べ、表示するページの ID の順序を維持して取得する
     if order == 'file_path_asc' or order == 'file_path_desc':
-        where_clause = ''
-        where_params: list[Any] = []
+        where_clause = filter_clause
+        where_params: list[Any] = [*filter_params]
         if ids is not None:
             where_clause = f'AND rp.id IN ({",".join(["?" for _ in ids])})'
             where_params = [*ids]
@@ -539,21 +608,32 @@ async def VideosAPI(
             total_params = ids
 
     else:
-        # すべての録画番組を返す
+        # すべての録画番組を返す (絞り込み条件があるときは、条件に一致する録画番組のみ)
         query = base_query.format(
-            where_clause = '',
+            where_clause = filter_clause,
             order = 'DESC' if order == 'desc' else 'ASC'
         )
-        params = [str(PAGE_SIZE), str((page - 1) * PAGE_SIZE)]
+        params = [*filter_params, str(PAGE_SIZE), str((page - 1) * PAGE_SIZE)]
 
         # 総数を取得
-        ## 録画番組と録画ファイルは1対1なので、録画ファイルの状態の索引だけで数える
-        total_query = """
-            SELECT COUNT(*) as count
-            FROM recorded_videos
-            WHERE status != 'Missing'
-        """
-        total_params = []
+        if filter_clause == '':
+            ## 録画番組と録画ファイルは1対1なので、録画ファイルの状態の索引だけで数える
+            total_query = """
+                SELECT COUNT(*) as count
+                FROM recorded_videos
+                WHERE status != 'Missing'
+            """
+            total_params = []
+        else:
+            ## 絞り込み条件があるときは、録画番組の列を参照するので、結合して数える
+            total_query = f"""
+                SELECT COUNT(*) as count
+                FROM recorded_programs rp
+                JOIN recorded_videos rv ON rp.id = rv.recorded_program_id
+                WHERE rv.status != 'Missing'
+                {filter_clause}
+            """
+            total_params = filter_params
 
     try:
         # データベースから直接クエリを実行
@@ -823,6 +903,51 @@ async def VideoStorageAPI() -> schemas.VideoStorageUsages:
         return storage_usages
 
     return schemas.VideoStorageUsages(storages=await asyncio.to_thread(GetStorageUsages))
+
+
+@router.get(
+    '/channels',
+    summary = '録画がある放送局の一覧 API',
+    response_description = '録画番組があるチャンネルの情報のリスト (録画番組の絞り込みの選択肢用) 。',
+    response_model = list[schemas.VideoChannel],
+)
+async def VideoChannelsAPI() -> list[schemas.VideoChannel]:
+    """
+    録画番組があるチャンネルの一覧を、録画番組の件数つきで取得する。<br>
+    放送種別 (地デジ・BS・CS …) の順に、リモコン番号の順で並べて返す。
+    """
+
+    conn = connections.get('default')
+    rows = await conn.execute_query_dict("""
+        SELECT
+            ch.id,
+            ch.name,
+            ch.type,
+            ch.channel_number,
+            ch.remocon_id,
+            ch.network_id,
+            ch.service_id,
+            COUNT(*) AS count
+        FROM recorded_programs rp
+        JOIN recorded_videos rv ON rp.id = rv.recorded_program_id
+        JOIN channels ch ON rp.channel_id = ch.id
+        WHERE rv.status != 'Missing'
+        GROUP BY ch.id
+    """)
+
+    # 放送種別の順 (地デジ → BS → CS → …) に、リモコン番号・ネットワーク ID・サービス ID の順で並べる
+    channel_type_order = {'GR': 0, 'BS': 1, 'CS': 2, 'BS4K': 3, 'CATV': 4, 'SKY': 5}
+    rows.sort(key=lambda row: (channel_type_order.get(row['type'], 99), row['remocon_id'], row['network_id'], row['service_id']))
+    return [
+        schemas.VideoChannel(
+            id = row['id'],
+            name = row['name'],
+            type = row['type'],
+            channel_number = row['channel_number'],
+            remocon_id = row['remocon_id'],
+            count = row['count'],
+        ) for row in rows
+    ]
 
 
 @router.get(

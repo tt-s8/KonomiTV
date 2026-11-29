@@ -201,6 +201,29 @@
                     :items="video_start_page" v-model="settingsStore.settings.video_start_page">
                 </v-select>
             </div>
+            <div class="settings__item settings__item--switch">
+                <label class="settings__item-heading" for="video_hidden_keywords_enabled">特定のキーワードを含む録画番組を非表示にする</label>
+                <label class="settings__item-label" for="video_hidden_keywords_enabled">
+                    番組名に、下で指定したキーワードのいずれかを含む録画番組を、ビデオをみるの新着の録画番組と、録画番組一覧で非表示にします。<br>
+                    オフにすると、キーワードを残したまま、すべての録画番組を表示します。<br>
+                </label>
+                <v-switch class="settings__item-switch" color="primary" id="video_hidden_keywords_enabled" hide-details
+                    v-model="settingsStore.settings.video_hidden_keywords_enabled">
+                </v-switch>
+            </div>
+            <div class="settings__item">
+                <div class="settings__item-heading">非表示にするキーワード</div>
+                <div class="settings__item-label">
+                    番組名に含まれていたら非表示にするキーワードを、1 行に 1 つずつ入力します。<br>
+                    英字の大文字・小文字は区別されませんが、全角・半角は区別されます。<br>
+                    マイリスト・視聴履歴・検索結果には適用されません。<br>
+                </div>
+                <v-textarea class="settings__item-form" color="primary" variant="outlined" hide-details auto-grow rows="3"
+                    placeholder="例: ニュース"
+                    :density="is_form_dense ? 'compact' : 'default'"
+                    v-model="hidden_keywords_text">
+                </v-textarea>
+            </div>
             <v-divider class="mt-6"></v-divider>
             <div class="settings__item">
                 <div class="settings__item-heading">設定をエクスポート</div>
@@ -344,6 +367,9 @@ export default defineComponent({
                 {title: 'Twitter タブ', value: 'Twitter'},
             ],
 
+            // 非表示にするキーワードの入力欄の内容 (1 行に 1 つ。入力中の改行や空行を保てるように、設定とは別に保持する)
+            hidden_keywords_text: useSettingsStore().settings.video_hidden_keywords.join('\n'),
+
             // ビデオをみるを開いたときの最初の画面の選択肢
             video_start_page: [
                 {title: '録画番組一覧', value: 'Programs'},
@@ -360,6 +386,27 @@ export default defineComponent({
             import_settings_mylist_count: 0,
             import_settings_watched_history_count: 0,
         };
+    },
+    watch: {
+
+        // 入力欄の内容が変更されたら、1 行を 1 つのキーワードとして設定に反映する (前後の空白と空行を除き、重複はまとめる)
+        hidden_keywords_text(text: string) {
+            const keywords = [...new Set(text.split('\n').map((line) => line.trim()).filter((line) => line !== ''))];
+            if (keywords.join('\n') !== this.settingsStore.settings.video_hidden_keywords.join('\n')) {
+                this.settingsStore.settings.video_hidden_keywords = keywords;
+            }
+        },
+
+        // 設定が外部から変更されたとき (別の端末からの同期など) は、入力欄の内容も更新する
+        'settingsStore.settings.video_hidden_keywords': {
+            handler(keywords: string[]) {
+                const current = this.hidden_keywords_text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+                if ([...new Set(current)].join('\n') !== keywords.join('\n')) {
+                    this.hidden_keywords_text = keywords.join('\n');
+                }
+            },
+            deep: true,
+        },
     },
     computed: {
         ...mapStores(useSettingsStore),
