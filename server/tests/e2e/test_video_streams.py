@@ -348,6 +348,69 @@ async def test_playlist__recording_returns_snapshot_until_saved_tail(client: htt
         assert thumbnail_response.status_code == 422
         download_response = await client.get(f'/api/videos/{recorded_program["id"]}/download')
         assert download_response.status_code == 422
+
+        # オリジナル画質の追いかけ再生では、保存済み範囲だけがその長さの完成ファイルとして配信される
+        ## 事前確保したゼロ埋め領域を含む物理ファイル全体ではなく、スナップショット長が全体サイズになる
+        physical_file_size = recorded_path.stat().st_size
+        snapshot_params = {'snapshot_session': 'e2e-original-recording-snapshot'}
+
+        # 先頭の Range リクエストは、全体サイズをスナップショット長として返す
+        snapshot_range_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': 'bytes=0-1023'},
+        )
+        assert snapshot_range_response.status_code == 206, snapshot_range_response.text
+        snapshot_range_match = re.fullmatch(
+            r'bytes 0-1023/(\d+)',
+            snapshot_range_response.headers['Content-Range'],
+        )
+        assert snapshot_range_match is not None
+        snapshot_size = int(snapshot_range_match.group(1))
+        assert 0 < snapshot_size < physical_file_size
+        assert len(snapshot_range_response.content) == 1024
+        assert snapshot_range_response.content[0] == 0x47  # TS パケットの同期バイト
+
+        # Range 指定のないリクエストでも、物理ファイル全体ではなくスナップショット長だけが返る
+        snapshot_full_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+        )
+        assert snapshot_full_response.status_code == 200, snapshot_full_response.text
+        assert int(snapshot_full_response.headers['Content-Length']) == snapshot_size
+        assert len(snapshot_full_response.content) == snapshot_size
+
+        # スナップショット末尾を越える Range は末尾で切り取られ、ゼロ埋め領域は返らない
+        snapshot_tail_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': f'bytes={snapshot_size - 188}-{snapshot_size + 1024 * 1024}'},
+        )
+        assert snapshot_tail_response.status_code == 206, snapshot_tail_response.text
+        assert snapshot_tail_response.headers['Content-Range'] == (
+            f'bytes {snapshot_size - 188}-{snapshot_size - 1}/{snapshot_size}'
+        )
+        assert len(snapshot_tail_response.content) == 188
+        assert snapshot_tail_response.content[0] == 0x47
+        assert any(snapshot_tail_response.content)
+
+        # スナップショット範囲の外側だけを指定した Range は受け付けない
+        snapshot_out_of_range_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': f'bytes={snapshot_size}-'},
+        )
+        assert snapshot_out_of_range_response.status_code == 416
+        assert snapshot_out_of_range_response.headers['Content-Range'] == f'bytes */{snapshot_size}'
+
+        # 同じセッションでは、録画が進んでもスナップショットの長さが変わらない
+        snapshot_range_again_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': 'bytes=0-1023'},
+        )
+        assert snapshot_range_again_response.status_code == 206, snapshot_range_again_response.text
+        assert snapshot_range_again_response.headers['Content-Range'] == f'bytes 0-1023/{snapshot_size}'
     finally:
         recorded_path.unlink(missing_ok=True)
         async def IsRecordedProgramGone() -> bool:

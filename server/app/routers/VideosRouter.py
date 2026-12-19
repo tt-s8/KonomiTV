@@ -5,6 +5,8 @@ import json
 import os
 import pathlib
 import re
+import time
+from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate
 from typing import Annotated, Any, Literal, cast
@@ -42,6 +44,7 @@ from app.routers.UsersRouter import GetCurrentAdminUser
 from app.utils.DisconnectAwareFileResponse import DisconnectAwareFileResponse
 from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.JikkyoClient import JikkyoClient
+from app.utils.TSKeyFrameSeeker import TSKeyFrameSeeker
 
 
 # ルーター
@@ -52,6 +55,132 @@ router = APIRouter(
 
 # ページングで一度に取得する録画番組の数
 PAGE_SIZE = 60
+
+# 録画中の追いかけ再生で、保存済み末尾から差し引く安全余裕 (秒)
+## HLS のスナップショット (VideoStream.RECORDING_SNAPSHOT_SAFETY_SECONDS) と同じ値に揃える
+RECORDING_SNAPSHOT_SAFETY_SECONDS = 12.0
+
+# スナップショット終端のキーフレーム探索で、目標時刻に加える余裕 (秒)
+## キーフレーム探索は目標時刻以前の最も近いキーフレームを返すため、そのまま終端にすると
+## 直前の GOP まるごとが再生範囲から欠けてしまう。安全余裕の範囲内で少し先を目標にすることで、
+## スナップショット末尾付近までの GOP を含めた位置を終端にできる
+RECORDING_SNAPSHOT_KEYFRAME_ALLOWANCE_SECONDS = 2.0
+
+# 録画中スナップショット配信のセッションを保持する時間 (秒) と最大件数
+## プレイヤーは再生・シークのたびに同じセッション ID で Range リクエストを送るため、
+## セッションごとに終端位置を固定して保持し、期限切れや上限超過の古いものから破棄する
+RECORDING_SNAPSHOT_SESSION_TTL_SECONDS = 6 * 60 * 60
+RECORDING_SNAPSHOT_SESSION_MAX_COUNT = 256
+
+@dataclass(slots=True)
+class RecordingSnapshotSession:
+    """
+    録画中スナップショット配信のセッション状態
+
+    Args:
+        snapshot_size (int): 配信する範囲のバイト数 (スナップショットの終端位置)
+        snapshot_duration (float): スナップショット作成時点の保存済み再生時間 (秒)
+        last_accessed_at (float): 最終アクセス時刻 (time.monotonic() の値)
+    """
+
+    # 将来的に録画の進行に合わせて再生可能な範囲を伸ばす方式へ移行する場合は、
+    # このセッションの snapshot_size / snapshot_duration を更新して終端を伸ばす想定
+    snapshot_size: int
+    snapshot_duration: float
+    last_accessed_at: float
+
+
+# 録画中スナップショット配信のセッションキャッシュ
+## キーは (録画番組 ID, セッション ID)
+_recording_snapshot_sessions: dict[tuple[int, str], RecordingSnapshotSession] = {}
+
+
+async def ResolveRecordingSnapshotSize(recorded_program: RecordedProgram, snapshot_session: str) -> int | None:
+    """
+    録画中スナップショット配信で配信する範囲のバイト数を解決する
+
+    初回リクエスト時に開いた時点の保存済み範囲から終端位置を求めてセッションに固定し、
+    以降の Range リクエストでは同じ終端位置を返し続ける
+
+    Args:
+        recorded_program (RecordedProgram): 録画中の録画番組
+        snapshot_session (str): クライアントが生成したスナップショットセッション ID
+
+    Returns:
+        int | None: スナップショットのバイト数 (まだ再生できる範囲がない場合は None)
+    """
+
+    # 期限切れのセッションを破棄する
+    now = time.monotonic()
+    expired_keys = [
+        key for key, session in _recording_snapshot_sessions.items()
+        if now - session.last_accessed_at > RECORDING_SNAPSHOT_SESSION_TTL_SECONDS
+    ]
+    for key in expired_keys:
+        del _recording_snapshot_sessions[key]
+
+    # 同じセッションの終端位置は、録画が進んでも開いた時点の範囲で固定する
+    cache_key = (recorded_program.id, snapshot_session)
+    cached_session = _recording_snapshot_sessions.get(cache_key)
+    if cached_session is not None:
+        cached_session.last_accessed_at = now
+        return cached_session.snapshot_size
+
+    # スナップショットを作る直前に、現在の保存済み範囲を DB へ反映する
+    if await RecordedScanTask().refreshRecordingProgress(recorded_program) is True:
+        await recorded_program.recorded_video.refresh_from_db()
+
+    # 安全余裕を差し引いても再生できる範囲がなければ、まだスナップショットを作れない
+    duration = recorded_program.recorded_video.duration
+    if duration <= RECORDING_SNAPSHOT_SAFETY_SECONDS:
+        return None
+
+    # 保存済み末尾から安全余裕を差し引いた時刻付近のキーフレーム位置を終端にする
+    ## 事前確保された録画ファイルでも、ゼロ埋め領域ではなく有効な TS データの範囲内で探索できる
+    file_path = pathlib.Path(recorded_program.recorded_video.file_path)
+    snapshot_end_seconds = duration - RECORDING_SNAPSHOT_SAFETY_SECONDS + RECORDING_SNAPSHOT_KEYFRAME_ALLOWANCE_SECONDS
+    def FindSnapshotEndOffset() -> int:
+        stream_info = TSKeyFrameSeeker.findStreamInfo(file_path)
+        source_base_dts = TSKeyFrameSeeker.findBaseDTS(file_path, stream_info)
+        source_position = TSKeyFrameSeeker.seek(
+            file_path,
+            stream_info,
+            snapshot_end_seconds,
+            source_base_dts,
+            # 採用できるキーフレームの最大古さ (90kHz で6秒分)
+            6 * 90_000,
+        )
+        return source_position.source_file_position
+    try:
+        snapshot_size = await asyncio.to_thread(FindSnapshotEndOffset)
+    except RuntimeError as ex:
+        logging.warning(
+            f'[VideosRouter][ResolveRecordingSnapshotSize] Failed to resolve the recording snapshot. '
+            f'[video_id: {recorded_program.id}]',
+            exc_info=ex,
+        )
+        return None
+    if snapshot_size <= 0:
+        return None
+
+    # セッション数が上限を超えたら、最も長く使われていないセッションから破棄する
+    while len(_recording_snapshot_sessions) >= RECORDING_SNAPSHOT_SESSION_MAX_COUNT:
+        oldest_key = min(
+            _recording_snapshot_sessions,
+            key=lambda key: _recording_snapshot_sessions[key].last_accessed_at,
+        )
+        del _recording_snapshot_sessions[oldest_key]
+    _recording_snapshot_sessions[cache_key] = RecordingSnapshotSession(
+        snapshot_size = snapshot_size,
+        snapshot_duration = duration,
+        last_accessed_at = now,
+    )
+
+    logging.info(
+        f'[VideosRouter][ResolveRecordingSnapshotSize] Recording snapshot created. '
+        f'[video_id: {recorded_program.id}, duration: {duration:.1f}s, snapshot_size: {snapshot_size}]'
+    )
+    return snapshot_size
 
 
 async def ConvertRowToRecordedProgram(row: dict[str, Any]) -> schemas.RecordedProgram:
@@ -974,28 +1103,22 @@ async def VideoAPI(
     responses = {
         200: {'content': {'video/mp2t': {}, 'video/mp4': {}}},
         404: {'description': 'The recorded file was not found'},
-        422: {'description': 'Specified video_id was not found / The recorded video is recording'},
+        422: {'description': 'Specified video_id was not found / The recorded video is recording / '
+                             'The recording snapshot is not available yet'},
     },
 )
 async def VideoDownloadAPI(
     recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
+    snapshot_session: Annotated[str | None, Query(
+        description='録画中の追いかけ再生で使うスナップショットセッション ID（クライアント側で適宜生成したランダム値を指定する）。',
+    )] = None,
 ):
     """
     指定された録画番組に対応する録画ファイルをダウンロードする。<br>
-    この API は、mpeg2toh264 を使い、ブラウザ側で MPEG-2 映像を H.264 にリアルタイム変換して再生する際にも利用される。
+    この API は、mpeg2toh264 を使い、ブラウザ側で MPEG-2 映像を H.264 にリアルタイム変換して再生する際にも利用される。<br>
+    録画中の番組は、snapshot_session を指定した場合に限り、開いた時点までに保存された範囲だけを
+    その長さの完成ファイルとして配信する (追いかけ再生のオリジナル画質用)。
     """
-
-    # 録画中にダウンロードすると途中まで録画されたファイルがダウンロードされるなど予期せぬ事態が発生する可能性があるため、
-    # 明示的に録画完了状態のファイルのみを対象とする
-    if recorded_program.recorded_video.status == 'Recording':
-        logging.error(
-            f'[VideosRouter][VideoDownloadAPI] Recorded video is recording. '
-            f'[video_id: {recorded_program.id}]'
-        )
-        raise HTTPException(
-            status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail = 'The recorded video is recording',
-        )
 
     # ファイルパスとファイル名を取得
     file_path = anyio.Path(recorded_program.recorded_video.file_path)
@@ -1020,6 +1143,40 @@ async def VideoDownloadAPI(
             media_type = 'video/mp4'
         case _:
             media_type = 'application/octet-stream'
+
+    # 録画中の番組は、スナップショット配信を指定された場合だけ再生用に配信する
+    ## 指定がないダウンロードは、途中まで録画されたファイルが渡る事態を避けるため従来どおり受け付けない
+    if recorded_program.recorded_video.status == 'Recording':
+        if snapshot_session is None or recorded_program.recorded_video.container_format != 'MPEG-TS':
+            logging.error(
+                f'[VideosRouter][VideoDownloadAPI] Recorded video is recording. '
+                f'[video_id: {recorded_program.id}]'
+            )
+            raise HTTPException(
+                status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail = 'The recorded video is recording',
+            )
+
+        # セッションごとに固定した終端位置までの範囲を、その長さの完成ファイルとして配信する
+        ## 物理ファイル全体を渡すと、事前確保されたゼロ埋め領域までプレイヤーが読みに行ってしまう
+        snapshot_size = await ResolveRecordingSnapshotSize(recorded_program, snapshot_session)
+        if snapshot_size is None:
+            logging.error(
+                f'[VideosRouter][VideoDownloadAPI] Recording snapshot is not available yet. '
+                f'[video_id: {recorded_program.id}]'
+            )
+            raise HTTPException(
+                status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail = 'The recording snapshot is not available yet',
+            )
+        stat_result = await file_path.stat()
+        return DisconnectAwareFileResponse(
+            path = file_path,
+            filename = filename,
+            media_type = media_type,
+            stat_result = stat_result,
+            file_size = min(snapshot_size, stat_result.st_size),
+        )
 
     # 録画ファイルをダウンロードさせる
     return DisconnectAwareFileResponse(

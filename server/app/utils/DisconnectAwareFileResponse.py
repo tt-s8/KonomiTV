@@ -1,5 +1,11 @@
 
+import hashlib
+import os
+from collections.abc import Mapping
+from email.utils import formatdate
+
 from starlette._utils import create_collapsing_task_group
+from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 from starlette.types import Message, Receive, Scope, Send
 
@@ -18,7 +24,133 @@ class DisconnectAwareFileResponse(FileResponse):
     ref: https://github.com/tsukumijima/KonomiTV/issues/279
     ref: https://github.com/Kludex/starlette/pull/3390
     ref: https://github.com/libratechw/starlette/commit/17e3955f997c2f271a08057fe649abadcc482f77
+
+    file_size を指定した場合は、物理ファイルの先頭から file_size バイトまでを
+    その長さの完成ファイルとして配信する (録画中の追いかけ再生のスナップショット配信用)
+    Range の解析や Content-Range の生成は Starlette に任せ、ファイルサイズだけを差し替える
     """
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        status_code: int = 200,
+        headers: Mapping[str, str] | None = None,
+        media_type: str | None = None,
+        background: BackgroundTask | None = None,
+        filename: str | None = None,
+        stat_result: os.stat_result | None = None,
+        content_disposition_type: str = 'attachment',
+        file_size: int | None = None,
+    ) -> None:
+        """
+        Args:
+            path (str | os.PathLike[str]): 配信するファイルのパス
+            status_code (int): レスポンスのステータスコード
+            headers (Mapping[str, str] | None): 追加のレスポンスヘッダー
+            media_type (str | None): コンテンツの MIME タイプ
+            background (BackgroundTask | None): レスポンス送信後に実行するバックグラウンド処理
+            filename (str | None): Content-Disposition に設定するファイル名
+            stat_result (os.stat_result | None): ファイルの stat 結果 (file_size 指定時は必須)
+            content_disposition_type (str): Content-Disposition の種別
+            file_size (int | None): 物理ファイルより短い範囲だけを配信するときの仮想ファイルサイズ
+        """
+
+        # 配信する範囲の長さを保持する (None の場合は物理ファイル全体を配信する)
+        self.file_size = file_size
+
+        # Starlette は stat_result.st_size をファイルサイズとして Range を解析するため、
+        # スナップショット配信では st_size だけを仮想ファイルサイズに差し替えた stat 結果を渡す
+        if file_size is not None:
+            assert stat_result is not None
+            stat_result = os.stat_result((
+                stat_result.st_mode,
+                stat_result.st_ino,
+                stat_result.st_dev,
+                stat_result.st_nlink,
+                stat_result.st_uid,
+                stat_result.st_gid,
+                file_size,
+                stat_result.st_atime,
+                stat_result.st_mtime,
+                stat_result.st_ctime,
+            ))
+
+        super().__init__(
+            path = path,
+            status_code = status_code,
+            headers = headers,
+            media_type = media_type,
+            background = background,
+            filename = filename,
+            stat_result = stat_result,
+            content_disposition_type = content_disposition_type,
+        )
+
+
+    def set_stat_headers(self, stat_result: os.stat_result) -> None:
+        """
+        ファイルサイズや更新日時からレスポンスヘッダーを設定する
+
+        Args:
+            stat_result (os.stat_result): ファイルの stat 結果
+
+        Returns:
+            None
+        """
+
+        if self.file_size is None:
+            super().set_stat_headers(stat_result)
+            return
+
+        # 録画中ファイルは更新日時が変わり続けるため、そのままでは ETag や Last-Modified が
+        # リクエストごとに変わってしまい、If-Range 付きの Range リクエストが効かなくなる
+        # スナップショットはセッション内で不変の完成ファイルとして扱い、検証子も固定する
+        etag_base = f'{self.path}-{self.file_size}'
+        self.headers['content-length'] = str(self.file_size)
+        self.headers['last-modified'] = formatdate(0, usegmt=True)
+        self.headers['etag'] = f'"{hashlib.md5(etag_base.encode(), usedforsecurity=False).hexdigest()}"'
+
+
+    async def _handle_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:
+        """
+        Range 指定のないリクエストに対してファイル全体を配信する
+
+        Args:
+            send (Send): レスポンスを送信する関数
+            send_header_only (bool): ヘッダーだけを送信するかどうか (HEAD リクエスト)
+            send_pathsend (bool): サーバーへファイル送信を委譲できるかどうか
+
+        Returns:
+            None
+        """
+
+        if self.file_size is None:
+            await super()._handle_simple(send, send_header_only, send_pathsend)
+            return
+
+        # Starlette の実装は物理ファイルの末尾まで読んでしまうため、
+        # スナップショット配信では仮想ファイルサイズの範囲だけを読み出して送信する
+        # サーバーへの送信委譲 (pathsend) では範囲を限定できないため、常にこちらで読み出す
+        await send({'type': 'http.response.start', 'status': self.status_code, 'headers': self.raw_headers})
+        if send_header_only is True:
+            await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+            return
+        async with self._open_file() as file:
+            remaining_bytes = self.file_size
+            while remaining_bytes > 0:
+                chunk = await file.read(min(self.chunk_size, remaining_bytes))
+                if len(chunk) == 0:
+                    break
+                remaining_bytes -= len(chunk)
+                await send({
+                    'type': 'http.response.body',
+                    'body': chunk,
+                    'more_body': remaining_bytes > 0,
+                })
+            if remaining_bytes > 0:
+                # 物理ファイルが仮想ファイルサイズより短い場合は、空の最終チャンクで応答を閉じる
+                await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """
