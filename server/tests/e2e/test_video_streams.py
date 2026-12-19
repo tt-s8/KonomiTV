@@ -84,6 +84,19 @@ def PlaceRecording(
     return recorded_path
 
 
+def PreallocateRecordingFile(recorded_path: Path, extra_bytes: int) -> None:
+    """
+    録画ソフトが録画開始時にファイル領域を事前確保した状態を再現する
+
+    Args:
+        recorded_path (Path): 事前確保する録画ファイルのパス
+        extra_bytes (int): 有効な TS データの後ろに追加するゼロ埋め領域のバイト数
+    """
+
+    with recorded_path.open('r+b') as file:
+        file.truncate(recorded_path.stat().st_size + extra_bytes)
+
+
 async def WaitForStartupScan(client: httpx.AsyncClient) -> None:
     """
     サーバーの起動時に始まった録画フォルダの一括スキャンが終わるまで待つ
@@ -272,6 +285,10 @@ async def test_playlist__recording_returns_snapshot_until_saved_tail(client: htt
     recorded_program = await WaitUntil(lambda: GetRecordedProgramByPath(client, recorded_path))
     recorded_video_id = recorded_program['recorded_video']['id']
 
+    # EDCB のように録画開始時にファイル領域を事前確保し、有効な TS データの後ろがゼロ埋めになっている状態を再現する
+    ## 事前確保領域を有効データと誤認すると、PCR 二分探索がゼロ埋め領域へ寄ってセグメント0のキーフレームを見つけられない
+    await asyncio.to_thread(PreallocateRecordingFile, recorded_path, 64 * 1024 * 1024)
+
     # 録画が進んでいる状態を再現する
     ## DB の再生時間は60秒のままにし、プレイリスト取得時に現在の保存済み末尾へ更新されることも確認する
     now = datetime.now(tz=JST)
@@ -296,6 +313,19 @@ async def test_playlist__recording_returns_snapshot_until_saved_tail(client: htt
         # フィクスチャ全体は約78秒で、録画中は末尾の安全余裕を除いた約66秒までが再生対象になる
         segment_durations = [float(value) for value in re.findall(r'#EXTINF:([0-9.]+),', playlist)]
         assert 60 < sum(segment_durations) < 72
+
+        # 事前確保された録画ファイルでも、先頭セグメントからエンコードできる
+        first_segment_response = await client.get(
+            f'/api/streams/video/{recorded_program["id"]}/1080p/segment',
+            params = {
+                'session_id': session_id,
+                'sequence': 0,
+                'cache_key': 'e2e-playlist-recording-snapshot-head',
+            },
+            timeout = SEGMENT_REQUEST_TIMEOUT,
+        )
+        assert first_segment_response.status_code == 200, first_segment_response.text
+        assert len(first_segment_response.content) > 0
 
         # スナップショット末尾のセグメントへシークしてもエンコードできる
         last_sequence = len(segment_durations) - 1

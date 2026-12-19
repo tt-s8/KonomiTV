@@ -424,9 +424,14 @@ class TSKeyFrameSeeker:
             file.seek(aligned_offset)
             while scanned_bytes < max_scan_bytes:
                 file_offset = file.tell()
-                packet = TSKeyFrameSeeker.normalizePacket(file.read(stream_info.packet_size), stream_info.packet_size)
+                raw_packet = file.read(stream_info.packet_size)
+                packet = TSKeyFrameSeeker.normalizePacket(raw_packet, stream_info.packet_size)
                 scanned_bytes += stream_info.packet_size
                 if packet is None:
+                    # 録画ソフトが事前確保した未書き込み領域はゼロ埋めになっている
+                    ## その領域を探索窓いっぱいまで読み続けても PCR は現れないため、早めに打ち切る
+                    if len(raw_packet) == stream_info.packet_size and not any(raw_packet):
+                        return None
                     continue
                 if ts.pid(packet) == stream_info.pcr_pid and ts.has_pcr(packet) is True:
                     return (file_offset, cast(int, ts.pcr(packet)))
@@ -690,7 +695,11 @@ class TSKeyFrameSeeker:
                 TSKeyFrameSeeker.PCR_SEARCH_WINDOW_BYTES,
             )
             if mid_pcr is None:
-                lo = mid
+                # PCR が見つからない位置は、録画ソフトが事前確保したゼロ埋め領域など
+                # 有効な TS データの末尾より後ろにあるものとして扱う
+                ## ここで lo を進めると探索範囲がゼロ埋め領域へ寄ってしまい、
+                ## セグメント0のような先頭付近のキーフレームまで見つけられなくなる
+                hi = mid
                 continue
             _, mid_pcr_value = mid_pcr
             unwrapped_mid_pcr = TSKeyFrameSeeker.unwrapNear(mid_pcr_value, target_pcr)
