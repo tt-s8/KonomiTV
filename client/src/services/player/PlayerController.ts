@@ -513,20 +513,25 @@ class PlayerController {
 
                     // ビデオストリーミング API のベース URL
                     const streaming_api_base_url = `${Utils.api_base_url}/streams/video/${player_store.recorded_program.id}`;
-                    // 録画ファイルが録画中でなく、かつ MPEG-TS コンテナに格納された MPEG-2 映像の場合のみ、mpeg2toh264 によるオリジナル画質を利用可能とする
+                    // MPEG-TS コンテナに格納された MPEG-2 映像の場合のみ、mpeg2toh264 によるオリジナル画質を利用可能とする
                     // 現状 MPEG-TS コンテナに格納された H.264/H.265 映像には対応していない
+                    // 録画中も、開いた時点までに保存された範囲だけを配信するスナップショットとして再生できる
                     const recorded_video = player_store.recorded_program.recorded_video;
                     const is_original_quality_available = (
-                        recorded_video.status != 'Recording' &&
                         recorded_video.container_format === 'MPEG-TS' &&
                         recorded_video.video_codec === 'MPEG-2'
                     );
                     if (is_original_quality_available === true) {
                         // オリジナル画質は常に画質リストの先頭に追加する
+                        // 録画中はスナップショットセッション ID を付け、開いた時点の保存済み範囲で終端を固定する
+                        // プレイヤーを再起動すると新しいセッション ID が生成され、その時点までの続きが再生対象になる
+                        const original_quality_url = recorded_video.status === 'Recording'
+                            ? `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?snapshot_session=${crypto.randomUUID().split('-')[0]}`
+                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download`;
                         qualities.push({
                             name: 'Original (MPEG-2)',
                             type: 'mpeg2toh264',
-                            url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download`,
+                            url: original_quality_url,
                         });
                     }
                     // 画質リストを作成
