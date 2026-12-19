@@ -1552,7 +1552,8 @@ const deleteVideo = async () => {
         }
     }
 
-    &--recording, &--failed, &--offline-blocked {
+    // 録画中は追いかけ再生できるため、カード全体のクリックを無効化しない
+    &--failed, &--offline-blocked {
         pointer-events: none;
         &:hover {
             background: rgb(var(--v-theme-background-lighten-1));
