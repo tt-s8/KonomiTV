@@ -322,6 +322,13 @@ class PlayerController {
             }
         }
 
+        // 録画中は、開いた時点の保存済み末尾から安全余裕を差し引いた範囲までしか再生できない
+        // 視聴履歴や URL で指定された位置がその範囲を超えている場合は、再生可能な末尾へ寄せる
+        if (this.playback_mode === 'Video' && player_store.recorded_program.recorded_video.status === 'Recording') {
+            const snapshot_duration = Math.max(player_store.recorded_program.recorded_video.duration - 12, 0);
+            seek_seconds = Math.min(seek_seconds, snapshot_duration);
+        }
+
         // この時点で LocalStorage に dplayer-danmaku-opacity キーが存在しなければ、コメントの透明度の既定値を設定する
         // DPlayer のデフォルトは 1.0 (全表示) だが映像が見づらくなるため、0.5 に設定する
         if (localStorage.getItem('dplayer-danmaku-opacity') === null) {
@@ -380,7 +387,8 @@ class PlayerController {
             // ライブモードで同期する際の最小バッファサイズ
             liveSyncMinBufferSize: this.live_playback_buffer_seconds - 0.1,
             // ループ再生 (ライブ視聴では無効)
-            loop: this.playback_mode === 'Live' ? false : true,
+            // 録画中はスナップショットの末尾で止め、続きが保存されていれば再読み込みして再生を続ける
+            loop: this.playback_mode === 'Live' || player_store.recorded_program.recorded_video.status === 'Recording' ? false : true,
             // 自動再生
             autoplay: true,
             // AirPlay 機能 (うまく動かないため無効化)
@@ -563,7 +571,8 @@ class PlayerController {
                     return {
                         quality: qualities,
                         defaultQuality: default_quality,
-                        thumbnails: tile_info !== null ? {
+                        // 録画中はシークバー用サムネイルがまだ生成されていないため、デフォルト画像をタイルとして表示しない
+                        thumbnails: recorded_video.status === 'Recording' ? undefined : tile_info !== null ? {
                             url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
                             interval: tile_info.interval_sec,
                             width: tile_info.tile_width,
@@ -1899,6 +1908,38 @@ class PlayerController {
                 player_store.event_emitter.emit('PlaybackPositionChanged', {
                     playback_position: this.player.video.currentTime,
                 });
+            });
+
+            // 録画中のスナップショット末尾まで再生したときは、続きが保存されていれば読み直して再生を続ける
+            // 続きがまだ安全余裕を超えていない場合は、少し待ってからプレイヤーを再起動するよう案内する
+            this.player.on('ended', async () => {
+                if (!this.player || !this.player.video || player_store.is_offline_playback === true) {
+                    return;
+                }
+                if (player_store.recorded_program.recorded_video.status !== 'Recording') {
+                    return;
+                }
+                const video_id = player_store.recorded_program.id;
+                const current_time = this.player.video.currentTime;
+                const latest_recorded_program = await Videos.fetchVideo(video_id);
+                if (this.destroyed === true || !this.player || player_store.recorded_program.id !== video_id) {
+                    return;
+                }
+                if (latest_recorded_program === null) {
+                    this.player.notice('録画中の続きを取得できませんでした。少し待ってからプレイヤーを再起動してください。');
+                    return;
+                }
+                player_store.recorded_program = latest_recorded_program;
+                const latest_video = latest_recorded_program.recorded_video;
+                const playable_duration = latest_video.status === 'Recording' ? latest_video.duration - 12 : latest_video.duration;
+                if (playable_duration > current_time + 1) {
+                    player_store.event_emitter.emit('PlayerRestartRequired', {
+                        message: '録画中の続きを読み込みました。',
+                        is_error_message: false,
+                    });
+                } else if (latest_video.status === 'Recording') {
+                    this.player.notice('録画中です。続きは少し待ってからプレイヤーを再起動してください。');
+                }
             });
 
             // 視聴履歴の更新処理

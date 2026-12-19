@@ -196,13 +196,13 @@
                             </template>
                             <v-list-item-title class="ml-3">録画ファイル本体をダウンロード ({{ Utils.formatBytes(program.recorded_video.file_size) }})</v-list-item-title>
                         </v-list-item>
-                        <v-list-item @click="reanalyzeVideo" v-ftooltip="'再生時に必要な録画ファイル情報・番組情報・サムネイルなどをすべて再解析・再生成します（数分かかります）'">
+                        <v-list-item @click="reanalyzeVideo" :disabled="program.recorded_video.status === 'Recording'" v-ftooltip="'再生時に必要な録画ファイル情報・番組情報・サムネイルなどをすべて再解析・再生成します（数分かかります）'">
                             <template v-slot:prepend>
                                 <Icon icon="fluent:book-arrow-clockwise-20-regular" width="20px" height="20px" />
                             </template>
                             <v-list-item-title class="ml-3">メタデータを再解析</v-list-item-title>
                         </v-list-item>
-                        <v-list-item @click="regenerateThumbnail()" v-ftooltip="'サムネイルのみを再生成します（数分かかります） 変更はページを再読み込みすると反映されます'">
+                        <v-list-item @click="regenerateThumbnail()" :disabled="program.recorded_video.status === 'Recording'" v-ftooltip="'サムネイルのみを再生成します（数分かかります） 変更はページを再読み込みすると反映されます'">
                             <template v-slot:prepend>
                                 <Icon icon="fluent:image-arrow-counterclockwise-24-regular" width="20px" height="20px" />
                             </template>
@@ -514,12 +514,17 @@ const isOfflineInteractionBlocked = computed(() => {
 const rootTag = computed(() => isOfflineInteractionBlocked.value === true ? 'div' : 'router-link');
 
 // router-link 利用時だけ遷移先を渡す
+// 録画中も、開いた時点までに保存された範囲を追いかけ再生できるよう再生画面へ遷移できるようにする
 const rootBindings = computed(() => {
     if (rootTag.value !== 'router-link') return {};
+    if (props.forOffline) {
+        return {
+            to: props.offlineVideo !== null ? `/videos/watch/${props.program.id}?source=offline` : { path: '' },
+        };
+    }
+    const isPlayable = props.program.recorded_video.status === 'Recorded' || props.program.recorded_video.status === 'Recording';
     return {
-        to: props.program.recorded_video.status === 'Recorded'
-            ? (props.forOffline ? `/videos/watch/${props.program.id}?source=offline` : `/videos/watch/${props.program.id}`)
-            : { path: '' },
+        to: isPlayable ? `/videos/watch/${props.program.id}` : { path: '' },
     };
 });
 

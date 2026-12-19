@@ -55,7 +55,7 @@
 </template>
 <script lang="ts" setup>
 
-import { onMounted, ref, watch } from 'vue';
+import { onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
@@ -168,6 +168,10 @@ watch([
     }
 }, { deep: true });
 
+// 録画中番組の表示と再生時間を反映するため、ホーム画面と同じ間隔で一覧を自動更新する
+const AUTO_REFRESH_INTERVAL = 30 * 1000;  // 30秒
+let autoRefreshInterval: number | null = null;
+
 // 開始時に実行
 onMounted(async () => {
     // 事前にログイン状態を同期（トークンがあればユーザー情報を取得）
@@ -184,6 +188,21 @@ onMounted(async () => {
 
     // 録画番組を取得
     await fetchPrograms();
+
+    // 録画中番組が追加されたり再生時間が伸びたりしたときに、一覧へ自動で反映する
+    autoRefreshInterval = window.setInterval(async () => {
+        if (is_loading.value === false) {
+            await fetchPrograms();
+        }
+    }, AUTO_REFRESH_INTERVAL);
+});
+
+// 終了時に実行
+onUnmounted(() => {
+    if (autoRefreshInterval !== null) {
+        window.clearInterval(autoRefreshInterval);
+        autoRefreshInterval = null;
+    }
 });
 
 </script>
