@@ -673,6 +673,23 @@ class MetadataAnalyzer:
             return False
 
 
+    def calculateTSFileDuration(self) -> float | None:
+        """
+        TS ファイル内の最初と最後の有効な PCR タイムスタンプから、現在の再生時間を算出する
+        録画中の進捗更新で、メタデータ全体を再解析せずに保存済み範囲を求めるために使う
+        このメソッドは同期的なため、非同期メソッドから実行する際は asyncio.to_thread() で実行すること
+
+        Returns:
+            float | None: 再生時間 (秒) (抽出できなかった場合は None)
+        """
+
+        duration_result = self.__calculateTSFileDuration()
+        if duration_result is None:
+            return None
+        duration, _ = duration_result
+        return duration
+
+
     def __detectTSPacketSize(self) -> int:
         """
         録画ファイルの先頭から、ファイル上の TS パケットのバイト数を判定する

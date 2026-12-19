@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import re
 import shutil
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import datetime
@@ -15,6 +16,7 @@ import pytest
 import pytest_asyncio
 
 from app.constants import JST
+from app.models.RecordedVideo import RecordedVideo
 from app.streams.VideoStream import VideoStream
 from tests.conftest import FIXTURES_DIR, RECORDED_FOLDER
 
@@ -252,6 +254,75 @@ async def test_playlist__master_type_returns_master_playlist(client: httpx.Async
     assert playlist.count('#EXT-X-MEDIA:TYPE=AUDIO') == 2
     assert '#EXT-X-STREAM-INF' in playlist
     assert f'playlist?session_id={session_id}&type=primary-audio' in playlist
+
+
+async def test_playlist__recording_returns_snapshot_until_saved_tail(client: httpx.AsyncClient, recorded_folder: Path) -> None:
+    """
+    録画中の録画番組では、開いた時点までに保存された範囲から安全余裕を差し引いたプレイリストが返り、
+    その末尾のセグメントも再生できる
+    """
+
+    await WaitForStartupScan(client)
+    recorded_path = await asyncio.to_thread(
+        PlaceRecording,
+        STREAMING_FIXTURE_FILE_NAME,
+        recorded_folder / 'chase-streaming',
+        datetime(2019, 8, 21, 20, 45, tzinfo=JST),
+    )
+    recorded_program = await WaitUntil(lambda: GetRecordedProgramByPath(client, recorded_path))
+    recorded_video_id = recorded_program['recorded_video']['id']
+
+    # 録画が進んでいる状態を再現する
+    ## DB の再生時間は60秒のままにし、プレイリスト取得時に現在の保存済み末尾へ更新されることも確認する
+    now = datetime.now(tz=JST)
+    os.utime(recorded_path, (now.timestamp(), now.timestamp()))
+    await RecordedVideo.filter(id=recorded_video_id).update(
+        status = 'Recording',
+        duration = 60.0,
+        file_modified_at = now,
+    )
+
+    try:
+        session_id = 'e2e-playlist-recording-snapshot'
+        response = await client.get(
+            f'/api/streams/video/{recorded_program["id"]}/1080p/playlist',
+            params = {'session_id': session_id},
+        )
+        assert response.status_code == 200, response.text
+        playlist = response.text
+        assert '#EXT-X-PLAYLIST-TYPE:VOD' in playlist
+        assert playlist.endswith('#EXT-X-ENDLIST\n')
+
+        # フィクスチャ全体は約78秒で、録画中は末尾の安全余裕を除いた約66秒までが再生対象になる
+        segment_durations = [float(value) for value in re.findall(r'#EXTINF:([0-9.]+),', playlist)]
+        assert 60 < sum(segment_durations) < 72
+
+        # スナップショット末尾のセグメントへシークしてもエンコードできる
+        last_sequence = len(segment_durations) - 1
+        segment_response = await client.get(
+            f'/api/streams/video/{recorded_program["id"]}/1080p/segment',
+            params = {
+                'session_id': session_id,
+                'sequence': last_sequence,
+                'cache_key': 'e2e-playlist-recording-snapshot-tail',
+            },
+            timeout = SEGMENT_REQUEST_TIMEOUT,
+        )
+        assert segment_response.status_code == 200, segment_response.text
+        assert len(segment_response.content) > 0
+
+        # 録画中は、完了後に行うべき解析・生成と、ファイル全体を対象にする操作を受け付けない
+        reanalyze_response = await client.post(f'/api/videos/{recorded_program["id"]}/reanalyze')
+        assert reanalyze_response.status_code == 422
+        thumbnail_response = await client.post(f'/api/videos/{recorded_program["id"]}/thumbnail/regenerate')
+        assert thumbnail_response.status_code == 422
+        download_response = await client.get(f'/api/videos/{recorded_program["id"]}/download')
+        assert download_response.status_code == 422
+    finally:
+        recorded_path.unlink(missing_ok=True)
+        async def IsRecordedProgramGone() -> bool:
+            return await GetRecordedProgramByPath(client, recorded_path) is None
+        await WaitUntil(IsRecordedProgramGone)
 
 
 # -------------------------------------------------------------------------------------

@@ -39,13 +39,28 @@ class FileRecordingInfo:
     - last_checked: ファイルの最終チェック日時
     - file_size: ファイルのサイズ
     - mtime_continuous_start_at: ファイルの最終更新日時が継続的に更新されている場合の継続更新の開始日時
+    - initial_file_size: 録画中として追跡を始めた時点のファイルサイズ
+    - last_size_changed_at: ファイルサイズの変化を最後に検出した日時
+    - next_analysis_at: 録画中のメタデータ解析を次に試行してよい日時
+    - analysis_failure_count: 録画中のメタデータ解析が連続して失敗した回数
+    - last_progress_updated_at: 録画中の再生時間を DB へ最後に反映した日時
     - is_retry_analysis_after_completion: 録画中の解析失敗後、録画完了時に一度だけ再解析を待機しているか
     """
     last_modified: datetime
     last_checked: datetime
     file_size: int
     mtime_continuous_start_at: datetime | None
-    # 解析失敗後も完了確認に必要な追跡状態を保持し、processRecordedFile() は録画中の再解析を抑止する
+    # 追跡開始時点のサイズと、その後のサイズ変化を保持する
+    # __handleFileChange() は processRecordedFile() の前に file_size を現在値へ更新するため、
+    # 「前回からサイズが変わったか」は file_size 同士の比較では判定できず、この2値で判定する
+    initial_file_size: int = 0
+    last_size_changed_at: datetime | None = None
+    # 録画開始直後は番組情報や再生時間がまだ揃わないことがあるため、解析は間隔を空けて再試行する
+    next_analysis_at: datetime | None = None
+    analysis_failure_count: int = 0
+    # 登録済みの録画中ファイルは、重いメタデータ解析を繰り返さず再生時間だけを定期的に更新する
+    last_progress_updated_at: datetime | None = None
+    # 録画済みレコードの内容が変わった状態で解析に失敗した場合は、完了確認の追跡状態を保持し、
     # __checkRecordingCompletion() が追跡状態を削除してから再解析を呼ぶことで、完了後の再試行は一度だけになる
     is_retry_analysis_after_completion: bool = False
 
@@ -116,6 +131,15 @@ class RecordedScanTask:
     # 継続更新を強制的に完了とする時間 (秒)
     CONTINUOUS_UPDATE_MAX_SECONDS: ClassVar[int] = 86400  # 24時間
 
+    # 録画中のメタデータ解析を再試行する間隔 (秒)
+    RECORDING_ANALYSIS_RETRY_SECONDS: ClassVar[int] = 15
+
+    # 録画中のメタデータ解析が失敗し続けたときの再試行間隔の上限 (秒)
+    RECORDING_ANALYSIS_MAX_RETRY_SECONDS: ClassVar[int] = 60
+
+    # 録画中の再生時間を DB へ反映する間隔 (秒)
+    RECORDING_PROGRESS_UPDATE_SECONDS: ClassVar[int] = 15
+
     # 見つからなくなった録画ファイルのレコードを残しておく時間 (秒)
     MISSING_RETENTION_SECONDS: ClassVar[int] = 604800  # 1週間
 
@@ -168,6 +192,11 @@ class RecordedScanTask:
 
         # バックグラウンドタスクの状態管理
         self._background_tasks: dict[anyio.Path, asyncio.Task[None]] = {}
+
+        # 完了確認の見回りから開始した録画中ファイルの再処理タスク
+        ## ファイル変更通知を取りこぼした場合や再試行時刻が来た場合に使う
+        ## 同じファイルの処理を重ねて開始しないよう、ファイルパスごとに保持する
+        self._recording_process_tasks: dict[anyio.Path, asyncio.Task[None]] = {}
 
         # 付け替えを保留している録画ファイル (録画ファイルのパスと保留の情報)
         ## 同じ中身の録画済みのレコードの元のファイルがまだ見えるときに、processRecordedFile() が記録し、同じパスを照合し直すときにハッシュの照合を省くために参照する
@@ -629,6 +658,7 @@ class RecordedScanTask:
         existing_db_recorded_videos: dict[anyio.Path, RecordedVideoSummary] | None = None,
         force_update: bool = False,
         wait_background_analysis: bool = False,
+        is_recording_completed: bool = False,
     ) -> None:
         """
         指定された録画ファイルのメタデータを解析し、DB に永続化する
@@ -641,6 +671,7 @@ class RecordedScanTask:
                 (ファイル変更イベントから呼ばれた場合、watchfiles 初期化時に取得した全レコードと今で状態が一致しているとは限らないため、None が入る)
             force_update (bool): 既に DB に登録されている録画ファイルのメタデータを強制的に再解析するかどうか (デフォルト: False)
             wait_background_analysis (bool): バックグラウンド解析が完了するまで待つかどうか (デフォルト: False)
+            is_recording_completed (bool): 録画完了の確認を経て呼ばれたかどうか (デフォルト: False)
         """
 
         # ファイルパスに対応するロックを取得または作成
@@ -749,36 +780,97 @@ class RecordedScanTask:
 
                 # 現在録画中とマークされているファイルの処理
                 is_recording = file_path in self._recording_files
+
+                # DB 上で録画中であり、ファイルも最近更新されている場合は、重いメタデータ解析を繰り返さず進捗だけを反映する
+                # サーバー再起動直後の一括スキャンでは追跡状態がまだないため、ここで追跡状態を作り直す
+                # 録画が終わってから時間が経ったファイルは、後続の通常解析で録画済みへ移行させる
+                if (force_update is False and is_recording_completed is False and
+                    existing_recorded_video_summary is not None and
+                    existing_recorded_video_summary.status == 'Recording' and
+                    (is_recording or (now - file_modified_at).total_seconds() <= self.RECORDING_MAX_AGE_SECONDS)):
+                    recording_info = self._recording_files.get(file_path)
+                    if recording_info is None:
+                        recording_info = FileRecordingInfo(
+                            last_modified = file_modified_at,
+                            last_checked = now,
+                            file_size = file_size,
+                            mtime_continuous_start_at = file_modified_at,
+                            initial_file_size = file_size,
+                        )
+                        self._recording_files[file_path] = recording_info
+                        is_recording = True
+                    await self.__updateRecordingProgress(
+                        file_path = file_path,
+                        recording_info = recording_info,
+                        recorded_video_id = existing_recorded_video_summary.id,
+                        file_size = file_size,
+                        file_modified_at = file_modified_at,
+                        now = now,
+                    )
+                    return
+
                 if is_recording:
-                    # 録画中に解析が失敗したファイルは、変更イベントや一括スキャンがあっても録画中は再解析しない
-                    # 更新日時とサイズの監視は継続し、完了確認が追跡状態を外してから一度だけ再解析する
-                    if self._recording_files[file_path].is_retry_analysis_after_completion is True:
-                        return
-                    # 既に DB に登録済みで録画中の場合は再解析しない
-                    if (existing_recorded_video_summary is not None and
-                        existing_recorded_video_summary.status == 'Recording'):
-                        return
-                    # まだ DB に登録されていない＆ファイルサイズが前回から変化していない場合
                     recording_info = self._recording_files[file_path]
-                    last_size = recording_info.file_size
-                    mtime_continuous_start_at = recording_info.mtime_continuous_start_at
-                    if file_size == last_size:
-                        # 最終更新日時の継続更新中でない場合はスキップ
+
+                    # 録画済みレコードの内容が変わった状態で解析に失敗したファイルは、完了確認が追跡状態を外してから一度だけ再解析する
+                    # 更新日時とサイズの監視は継続し、録画完了の判定だけを続ける
+                    if recording_info.is_retry_analysis_after_completion is True:
+                        return
+
+                    # 録画開始直後や解析失敗直後は、番組情報が揃うまで一定間隔で再試行する
+                    # ファイル変更イベントが頻繁に届いても、重いメタデータ解析を毎回実行しない
+                    if recording_info.next_analysis_at is not None and now < recording_info.next_analysis_at:
+                        return
+
+                    # ファイルサイズが増えている場合は、通常の録画としてメタデータを解析する
+                    # __handleFileChange() が先に recording_info.file_size を現在値へ更新するため、
+                    # サイズ変化の有無は追跡開始時点のサイズと、サイズ変化を検出した日時で判定する
+                    has_file_size_grown = (
+                        file_size > recording_info.initial_file_size or
+                        recording_info.last_size_changed_at is not None
+                    )
+                    if has_file_size_grown is False:
+                        # サイズが増えていないファイルは、録画開始前にファイルアロケーションを行う録画予約ソフトを想定する
+                        # 最終更新日時が継続的に更新されている場合だけ、実際に録画が進んでいるとみなす
+                        mtime_continuous_start_at = recording_info.mtime_continuous_start_at
                         if mtime_continuous_start_at is None:
                             logging.warning(f'{file_path}: File is not recording. ignored.')
+                            recording_info.next_analysis_at = now + timedelta(seconds=self.RECORDING_ANALYSIS_RETRY_SECONDS)
                             return
-                        # 最終更新日時の継続更新が1分未満の場合もスキップ
                         continuous_duration = (now - mtime_continuous_start_at).total_seconds()
                         if continuous_duration < self.CONTINUOUS_UPDATE_THRESHOLD_SECONDS:
+                            recording_info.next_analysis_at = (
+                                mtime_continuous_start_at + timedelta(seconds=self.CONTINUOUS_UPDATE_THRESHOLD_SECONDS)
+                            )
                             return
-                        # 最終更新日時の継続更新が24時間を超えた場合は何かがおかしい可能性が高いため打ち切る
                         if continuous_duration >= self.CONTINUOUS_UPDATE_MAX_SECONDS:
                             logging.warning(f'{file_path}: Continuous mtime updates for {continuous_duration:.1f} seconds. (> {self.CONTINUOUS_UPDATE_MAX_SECONDS}s) ignored.')
+                            recording_info.next_analysis_at = now + timedelta(seconds=self.CONTINUOUS_UPDATE_MAX_SECONDS)
                             return
                         # ここまで到達した時点で（ファイルサイズこそ変化していないが）最終更新日時の推移から1分以上ファイル内容の更新が続いているとみなし、
                         # 後続の処理でメタデータを解析し、解析に成功次第 DB に録画中として登録する
-                        # 録画開始前にファイルアロケーションを行う録画予約ソフトでは、録画中も表面上ファイルサイズが変化しない問題への対処
                         pass
+
+                # 録画中の解析失敗時に、次回の試行時刻と完了後の再解析要否を追跡状態へ記録する
+                existing_status_before_analysis = (
+                    existing_recorded_video_summary.status if existing_recorded_video_summary is not None else None
+                )
+                def ScheduleRecordingAnalysisRetry() -> None:
+                    recording_info_after_failure = self._recording_files.get(file_path)
+                    if recording_info_after_failure is None:
+                        return
+                    # まだ登録されていない録画は、番組情報が揃う可能性があるため録画中にも再試行する
+                    # 録画済みレコードの内容が変わった場合は、書き込み途中の内容で上書きしないよう完了後に再解析する
+                    if existing_status_before_analysis in (None, 'Recording', 'AnalysisFailed'):
+                        recording_info_after_failure.analysis_failure_count += 1
+                        retry_delay_seconds = min(
+                            self.RECORDING_ANALYSIS_MAX_RETRY_SECONDS,
+                            self.RECORDING_ANALYSIS_RETRY_SECONDS * (2 ** min(recording_info_after_failure.analysis_failure_count - 1, 2)),
+                        )
+                        recording_info_after_failure.next_analysis_at = now + timedelta(seconds=retry_delay_seconds)
+                        recording_info_after_failure.is_retry_analysis_after_completion = False
+                    else:
+                        recording_info_after_failure.is_retry_analysis_after_completion = True
 
                 analyzer = MetadataAnalyzer(pathlib.Path(str(file_path)))  # anyio.Path -> pathlib.Path に変換
 
@@ -953,11 +1045,8 @@ class RecordedScanTask:
                     if existing_recorded_video_summary is not None:
                         await RecordedVideo.filter(id=existing_recorded_video_summary.id).update(status='AnalysisFailed')
                         existing_recorded_video_summary.status = 'AnalysisFailed'
-                    # 録画中の解析失敗は完了確認の追跡対象に残し、録画完了時に一度だけ再解析させる
-                    # 録画済みのファイルは _recording_files に存在しないため自動で再試行しない
-                    recording_info_after_failure = self._recording_files.get(file_path)
-                    if recording_info_after_failure is not None:
-                        recording_info_after_failure.is_retry_analysis_after_completion = True
+                    # 録画中の解析失敗は追跡対象に残し、未登録の録画は間隔を空けて再試行する
+                    ScheduleRecordingAnalysisRetry()
                     return
                 finally:
                     if should_wait_executor is True:
@@ -970,16 +1059,33 @@ class RecordedScanTask:
                     if existing_recorded_video_summary is not None:
                         await RecordedVideo.filter(id=existing_recorded_video_summary.id).update(status='AnalysisFailed')
                         existing_recorded_video_summary.status = 'AnalysisFailed'
-                    # 例外を送出せず解析結果が得られなかった場合も、録画中であれば完了時に一度だけ再解析させる
-                    recording_info_after_failure = self._recording_files.get(file_path)
-                    if recording_info_after_failure is not None:
-                        recording_info_after_failure.is_retry_analysis_after_completion = True
+                    # 例外を送出せず解析結果が得られなかった場合も、録画中であれば間隔を空けて再試行する
+                    ScheduleRecordingAnalysisRetry()
                     return
 
                 # 60秒未満のファイルは録画失敗または切り抜きとみなしてスキップ
                 # 録画中だがまだ60秒に満たない場合、今後のファイル変更イベント発火時に60秒を超えていれば録画中ファイルとして処理される
                 if recorded_program.recorded_video.duration < self.MINIMUM_RECORDING_SECONDS:
                     logging.debug(f'{file_path}: This file is too short. (duration {recorded_program.recorded_video.duration:.1f}s < {self.MINIMUM_RECORDING_SECONDS}s) Skipped.')
+                    # 録画中ファイルは、最小データ長を超える頃に再解析できるよう次回試行時刻を記録する
+                    # 一括スキャンで先に見つけた場合も追跡状態を作り、ファイル変更通知を取りこぼしても見回りで再試行できるようにする
+                    if is_recording or (now - file_modified_at).total_seconds() <= self.RECORDING_MAX_AGE_SECONDS:
+                        recording_info = self._recording_files.get(file_path)
+                        if recording_info is None:
+                            recording_info = FileRecordingInfo(
+                                last_modified = file_modified_at,
+                                last_checked = now,
+                                file_size = file_size,
+                                mtime_continuous_start_at = file_modified_at,
+                                initial_file_size = file_size,
+                            )
+                            self._recording_files[file_path] = recording_info
+                        retry_delay_seconds = min(
+                            30.0,
+                            max(5.0, self.MINIMUM_RECORDING_SECONDS - recorded_program.recorded_video.duration + 2.0),
+                        )
+                        recording_info.next_analysis_at = now + timedelta(seconds=retry_delay_seconds)
+                        recording_info.analysis_failure_count = 0
                     return
 
                 # 前回の DB 取得からメタデータ解析までの間に他のタスクがレコードを作成/更新している可能性があるため、
@@ -1003,16 +1109,27 @@ class RecordedScanTask:
                 # 録画中のファイルとして処理
                 ## 他ドライブからファイルコピー中のファイルも、実際の録画処理より高速に書き込まれるだけで随時書き込まれることに変わりはないので、
                 ## 録画中として判断されることがある（その場合、ファイルコピーが完了した段階で「録画完了」扱いとなる）
-                if is_recording or (now - file_modified_at).total_seconds() < self.RECORDING_COMPLETE_SECONDS:
+                if is_recording_completed is False and (is_recording or (now - file_modified_at).total_seconds() < self.RECORDING_COMPLETE_SECONDS):
                     # status を Recording に設定
                     recorded_program.recorded_video.status = 'Recording'
-                    # 状態を更新
-                    self._recording_files[file_path] = FileRecordingInfo(
-                        last_modified = file_modified_at,
-                        last_checked = now,
-                        file_size = file_size,
-                        mtime_continuous_start_at = file_modified_at,  # 初回は必ず mtime_continuous_start_at を設定
-                    )
+                    # 追跡開始時点のサイズや再試行状態を保ったまま、登録済みの進捗として状態を更新する
+                    recording_info = self._recording_files.get(file_path)
+                    if recording_info is None:
+                        recording_info = FileRecordingInfo(
+                            last_modified = file_modified_at,
+                            last_checked = now,
+                            file_size = file_size,
+                            mtime_continuous_start_at = file_modified_at,
+                            initial_file_size = file_size,
+                        )
+                        self._recording_files[file_path] = recording_info
+                    recording_info.last_modified = file_modified_at
+                    recording_info.last_checked = now
+                    recording_info.file_size = file_size
+                    recording_info.next_analysis_at = None
+                    recording_info.analysis_failure_count = 0
+                    recording_info.last_progress_updated_at = now
+                    recording_info.is_retry_analysis_after_completion = False
                     logging.debug(f'{file_path}: This file is recording or copying. (duration {recorded_program.recorded_video.duration:.1f}s >= {self.MINIMUM_RECORDING_SECONDS}s)')
                 else:
                     # status を Recorded に設定
@@ -1101,6 +1218,154 @@ class RecordedScanTask:
         except (OSError, RuntimeError) as ex:
             logging.warning(f'{file_path}: Failed to resolve symlink. Using original path:', exc_info=ex)
             return file_path
+
+
+    async def refreshRecordingProgress(self, recorded_program: RecordedProgram) -> bool:
+        """
+        録画中の録画ファイルの再生時間を、現在のファイル末尾に合わせて DB へ反映する
+        追いかけ再生のプレイリストを作る直前に呼び、開いた時点までに保存された範囲を再生対象にする
+
+        Args:
+            recorded_program (RecordedProgram): 録画中の録画番組
+
+        Returns:
+            bool: DB の録画中レコードを更新した場合は True
+        """
+
+        recorded_video = recorded_program.recorded_video
+        if recorded_video.status != 'Recording':
+            return False
+
+        file_path = await self.resolveRecordedPath(anyio.Path(recorded_video.file_path))
+        try:
+            stat = await file_path.stat()
+        except OSError:
+            return False
+
+        now = datetime.now(tz=JST)
+        file_modified_at = datetime.fromtimestamp(stat.st_mtime, tz=JST)
+
+        # サーバー再起動直後などで追跡状態がない場合も、録画中レコードとして進捗を反映できるようにする
+        # 追跡状態を作っておくことで、録画完了の確認と完了後の再解析も通常の経路で実行される
+        recording_info = self._recording_files.get(file_path)
+        if recording_info is None:
+            recording_info = FileRecordingInfo(
+                last_modified = file_modified_at,
+                last_checked = now,
+                file_size = stat.st_size,
+                mtime_continuous_start_at = file_modified_at,
+                initial_file_size = stat.st_size,
+            )
+            self._recording_files[file_path] = recording_info
+
+        return await self.__updateRecordingProgress(
+            file_path = file_path,
+            recording_info = recording_info,
+            recorded_video_id = recorded_video.id,
+            file_size = stat.st_size,
+            file_modified_at = file_modified_at,
+            now = now,
+            force_update = True,
+        )
+
+
+    async def __updateRecordingProgress(
+        self,
+        file_path: anyio.Path,
+        recording_info: FileRecordingInfo,
+        recorded_video_id: int,
+        file_size: int,
+        file_modified_at: datetime,
+        now: datetime,
+        force_update: bool = False,
+    ) -> bool:
+        """
+        登録済みの録画中ファイルについて、再生時間とファイル情報を軽量に更新する
+        メタデータ全体の再解析は行わず、TS では先頭と末尾の PCR から現在の再生時間を算出する
+
+        Args:
+            file_path (anyio.Path): 録画ファイルのパス
+            recording_info (FileRecordingInfo): 録画中ファイルの追跡状態
+            recorded_video_id (int): 更新対象の RecordedVideo の ID
+            file_size (int): 現在のファイルサイズ
+            file_modified_at (datetime): 現在のファイル更新日時
+            now (datetime): 現在日時
+            force_update (bool): 更新間隔を待たずに更新するかどうか
+
+        Returns:
+            bool: DB の録画中レコードを更新した場合は True
+        """
+
+        # ファイル変更イベントは短い間隔で届くため、DB 更新と PCR の読み取りは一定間隔に間引く
+        if (force_update is False and
+            recording_info.last_progress_updated_at is not None and
+            (now - recording_info.last_progress_updated_at).total_seconds() < self.RECORDING_PROGRESS_UPDATE_SECONDS):
+            return False
+
+        # PCR の読み取りに失敗した場合も、短い間隔で繰り返し読み直さないよう試行日時を先に記録する
+        previous_progress_updated_at = recording_info.last_progress_updated_at
+        recording_info.last_progress_updated_at = now
+        recording_info.last_modified = file_modified_at
+        recording_info.file_size = file_size
+
+        # 完了後の再解析と競合しても録画済みレコードを巻き戻さないよう、録画中の行だけを対象にする
+        rows = await RecordedVideo.filter(id=recorded_video_id, status='Recording').values(
+            'duration',
+            'file_modified_at',
+            'recording_start_time',
+            'container_format',
+        )
+        if len(rows) == 0:
+            return False
+        row = rows[0]
+        existing_duration = float(row['duration'])
+        existing_file_modified_at = row['file_modified_at']
+        recording_start_time = row['recording_start_time']
+
+        # TS では PCR から実際の保存済み範囲を求める
+        # MP4 や PCR を読めない TS では、前回反映した更新日時からの経過時間を再生時間へ加える
+        pcr_duration: float | None = None
+        if row['container_format'] == 'MPEG-TS':
+            analyzer = MetadataAnalyzer(pathlib.Path(str(file_path)))
+            pcr_duration = await asyncio.to_thread(analyzer.calculateTSFileDuration)
+        if pcr_duration is None:
+            elapsed_seconds = max((file_modified_at - existing_file_modified_at).total_seconds(), 0.0)
+            calculated_duration = existing_duration + elapsed_seconds
+        else:
+            calculated_duration = pcr_duration
+
+        # PCR の不連続で再生時間が一気に跳ねた場合は、実時間の経過から大きく外れた増加を一度に反映しない
+        # コピー中のファイルのように実時間より速く伸びる場合も、次回以降の更新で段階的に追いつく
+        if previous_progress_updated_at is not None:
+            progress_elapsed_seconds = max((now - previous_progress_updated_at).total_seconds(), 0.0)
+        else:
+            progress_elapsed_seconds = max((file_modified_at - existing_file_modified_at).total_seconds(), 0.0)
+        maximum_duration_increase = max(300.0, progress_elapsed_seconds * 4 + 60.0)
+        if calculated_duration > existing_duration + maximum_duration_increase:
+            logging.warning(
+                f'{file_path}: Recording duration increased too quickly. '
+                f'[existing: {existing_duration:.1f}s, calculated: {calculated_duration:.1f}s]'
+            )
+            calculated_duration = existing_duration + maximum_duration_increase
+
+        # 録画中の再生時間は、末尾の読み取り位置や PCR の揺れで短くならないよう単調増加させる
+        duration = max(existing_duration, calculated_duration)
+        recording_end_time = None
+        if recording_start_time is not None:
+            recording_end_time = recording_start_time + timedelta(seconds=duration)
+
+        updated_count = await RecordedVideo.filter(id=recorded_video_id, status='Recording').update(
+            duration = duration,
+            file_size = file_size,
+            file_modified_at = file_modified_at,
+            recording_end_time = recording_end_time,
+        )
+        if updated_count > 0 and duration > existing_duration:
+            logging.debug(
+                f'{file_path}: Recording progress updated. '
+                f'[duration: {existing_duration:.1f}s -> {duration:.1f}s, file_size: {file_size}]'
+            )
+        return updated_count > 0
 
 
     async def __isInRecordedFolders(self, file_path_str: str) -> bool:
@@ -1302,6 +1567,17 @@ class RecordedScanTask:
             else:
                 db_recorded_video = RecordedVideo()
 
+            # 録画中から録画済みへ移行する場合は、追いかけ再生で得た再生開始位置キャッシュを引き継げるか判定するため、
+            # 属性を上書きする前に既存レコードの状態を保持する
+            existing_status = existing_db_recorded_video.status if existing_db_recorded_video is not None else None
+            existing_file_created_at = existing_db_recorded_video.file_created_at if existing_db_recorded_video is not None else None
+            existing_file_size = existing_db_recorded_video.file_size if existing_db_recorded_video is not None else 0
+            existing_recording_start_time = (
+                existing_db_recorded_video.recording_start_time if existing_db_recorded_video is not None else None
+            )
+            existing_duration = existing_db_recorded_video.duration if existing_db_recorded_video is not None else 0.0
+            existing_segment_map = list(existing_db_recorded_video.segment_map) if existing_db_recorded_video is not None else []
+
             # RecordedVideo の属性を設定 (id, created_at, updated_at は自動生成のため指定しない)
             db_recorded_video.recorded_program = db_recorded_program
             db_recorded_video.status = recorded_program.recorded_video.status
@@ -1330,7 +1606,30 @@ class RecordedScanTask:
             # ファイル本体を再解析した場合、以前の再生開始位置キャッシュは別ファイル由来の可能性がある
             ## 新規録画と同じ空状態へ戻し、次回再生時に現在のファイルからオンデマンドで解決する
             db_recorded_video.key_frames = []
-            db_recorded_video.segment_map = []
+            # 同じ録画ファイルが末尾へ伸びて録画完了した場合は、追いかけ再生で解決済みの範囲がそのまま有効である
+            ## 作成日時と録画開始時刻が一致し、サイズと再生時間が増えている場合だけ、完了後の範囲内にあるキャッシュを引き継ぐ
+            if (
+                existing_status == 'Recording' and
+                recorded_program.recorded_video.status == 'Recorded' and
+                existing_file_created_at == recorded_program.recorded_video.file_created_at and
+                existing_recording_start_time == recorded_program.recorded_video.recording_start_time and
+                recorded_program.recorded_video.file_size >= existing_file_size and
+                recorded_program.recorded_video.duration >= existing_duration
+            ):
+                segment_duration_seconds = VideoSegmentPlanner.computeSegmentDurationSeconds(
+                    recorded_program.recorded_video.video_frame_rate,
+                )
+                preserved_segment_map: list[schemas.SegmentMapEntry] = []
+                for entry in existing_segment_map:
+                    playlist_start_seconds = entry['sequence_index'] * segment_duration_seconds
+                    if (
+                        playlist_start_seconds < recorded_program.recorded_video.duration and
+                        entry['source_file_position'] < recorded_program.recorded_video.file_size
+                    ):
+                        preserved_segment_map.append(entry)
+                db_recorded_video.segment_map = preserved_segment_map
+            else:
+                db_recorded_video.segment_map = []
             # この時点では CM 区間情報は未解析なので、明示的に未解析を表す None を設定する (デフォルトで None だが念のため)
             # 「解析したが CM 区間がなかった/検出に失敗した」場合、CMSectionsDetector 側で [] が設定される
             db_recorded_video.cm_sections = None
@@ -1860,9 +2159,10 @@ class RecordedScanTask:
                 if (now - last_checked).total_seconds() < self.UPDATE_THROTTLE_SECONDS:
                     throttle_event = True
 
-                # ファイルサイズが変化している場合は継続更新判定をリセット
+                # ファイルサイズが変化している場合は継続更新判定をリセットし、サイズ変化を検出した日時を記録する
                 if file_size != last_size:
                     mtime_continuous_start_at = None
+                    recording_info.last_size_changed_at = now
                     if not throttle_event:
                         logging.debug(f'{file_path}: File size changed.')
                 # mtime が変化している場合は継続更新判定を更新
@@ -1897,6 +2197,7 @@ class RecordedScanTask:
                         last_checked = now,
                         file_size = file_size,
                         mtime_continuous_start_at = last_modified,  # 初回は必ず mtime_continuous_start_at を設定
+                        initial_file_size = file_size,
                     )
                     logging.info(f'{file_path}: New recording or copying file detected.')
 
@@ -2053,9 +2354,10 @@ class RecordedScanTask:
             try:
                 now = datetime.now(tz=JST)
                 completed_files: list[anyio.Path] = []
+                due_files: list[anyio.Path] = []
 
                 # 録画中ファイルをチェック
-                for file_path, recording_info in self._recording_files.items():
+                for file_path, recording_info in list(self._recording_files.items()):
                     try:
                         # ファイルの現在の状態を取得
                         stat = await file_path.stat()
@@ -2068,17 +2370,50 @@ class RecordedScanTask:
                         if current_size != recording_info.file_size:
                             recording_info.file_size = current_size
                             recording_info.last_modified = current_modified
-                            continue
+                            recording_info.last_size_changed_at = now
+                        elif current_modified > recording_info.last_modified:
+                            recording_info.last_modified = current_modified
 
                         # RECORDING_COMPLETE_SECONDS 秒以上更新がなく、かつファイルサイズが変化していない場合は録画完了と判断
                         if ((now - current_modified).total_seconds() >= self.RECORDING_COMPLETE_SECONDS and
                             current_size == recording_info.file_size):
                             completed_files.append(file_path)
+                            continue
+
+                        # ファイル変更通知を取りこぼした場合に備え、解析の再試行時刻と進捗更新時刻が来たファイルを処理する
+                        # 登録済みかどうかは processRecordedFile() が DB を見て判定し、未登録なら解析、登録済みなら進捗更新を行う
+                        is_analysis_due = (
+                            recording_info.next_analysis_at is not None and
+                            now >= recording_info.next_analysis_at
+                        )
+                        is_progress_due = (
+                            recording_info.last_progress_updated_at is not None and
+                            (now - recording_info.last_progress_updated_at).total_seconds() >= self.RECORDING_PROGRESS_UPDATE_SECONDS
+                        )
+                        if recording_info.is_retry_analysis_after_completion is False and (is_analysis_due or is_progress_due):
+                            due_files.append(file_path)
                     except FileNotFoundError:
                         # ファイルが削除された場合は記録から削除
                         completed_files.append(file_path)
                     except Exception as ex:
                         logging.error(f'{file_path}: Error checking recording completion:', exc_info=ex)
+
+                # 再試行や進捗更新の時刻が来たファイルは、完了確認を止めないよう別タスクで処理する
+                # 同じファイルの処理がすでに走っている場合は、その処理に任せる
+                for file_path in due_files:
+                    running_task = self._recording_process_tasks.get(file_path)
+                    if running_task is not None and running_task.done() is False:
+                        continue
+                    task = asyncio.create_task(self.processRecordedFile(file_path))
+                    self._recording_process_tasks[file_path] = task
+                    def OnRecordingProcessTaskDone(
+                        completed: asyncio.Task[None],
+                        path: anyio.Path = file_path,
+                        created_task: asyncio.Task[None] = task,
+                    ) -> None:
+                        if self._recording_process_tasks.get(path) is created_task:
+                            self._recording_process_tasks.pop(path, None)
+                    task.add_done_callback(OnRecordingProcessTaskDone)
 
                 # 完了したファイルを処理
                 for file_path in completed_files:
@@ -2090,7 +2425,7 @@ class RecordedScanTask:
                         if await self.isFileExists(file_path):
                             # この時点で、録画（またはファイルコピー）が確実に完了しているはず
                             logging.info(f'{file_path}: Recording or copying has just completed or has already completed.')
-                            await self.processRecordedFile(file_path)
+                            await self.processRecordedFile(file_path, is_recording_completed=True)
                     except Exception as ex:
                         logging.error(f'{file_path}: Error processing completed file:', exc_info=ex)
 

@@ -95,6 +95,10 @@ class VideoStream:
     ## 通常は 10 セグメント前後で抜けるが、万が一 segment_map が壊れている場合に無制限にソース位置解決が走る事態を防ぐ
     DTS_WRAP_AVOIDANCE_MAX_BACKTRACK_SEGMENTS: ClassVar[int] = 40
 
+    # 録画中の追いかけ再生で、保存済み末尾から差し引く安全余裕 (秒)
+    ## 書き込み途中の TS パケットや GOP の途中でエンコーダーが EOF に到達しないよう、末尾の少し手前までを再生対象にする
+    RECORDING_SNAPSHOT_SAFETY_SECONDS: ClassVar[float] = 12.0
+
     # 再生しながら見つけたキーフレーム位置を segment_map として保存する最小件数
     ## DB 書き込みを HLS セグメントごとに発生させず、再生済み範囲をある程度まとめて保存する
     SEGMENT_MAP_SAVE_BATCH_SIZE: ClassVar[int] = 16
@@ -140,6 +144,15 @@ class VideoStream:
             instance._segment_duration_seconds = VideoSegmentPlanner.computeSegmentDurationSeconds(
                 recorded_program.recorded_video.video_frame_rate,
             )
+
+            # この視聴セッションで再生できる範囲の長さ (秒)
+            ## 録画中はセッション作成時点の保存済み範囲をスナップショットとして固定し、録画の進行でプレイリストを伸ばさない
+            ## 続きを再生するときは、新しいセッションを作ることでその時点の保存済み範囲までを再生対象にする
+            recorded_video = recorded_program.recorded_video
+            if recorded_video.status == 'Recording' and recorded_video.duration > cls.RECORDING_SNAPSHOT_SAFETY_SECONDS:
+                instance._playback_duration_seconds = recorded_video.duration - cls.RECORDING_SNAPSHOT_SAFETY_SECONDS
+            else:
+                instance._playback_duration_seconds = recorded_video.duration
 
             # HLS セグメントを格納するリスト
             instance._segments = []
@@ -242,6 +255,7 @@ class VideoStream:
         self.quality: QUALITY_TYPES
         self.encoding_options: StreamEncodingOptions
         self._segment_duration_seconds: float
+        self._playback_duration_seconds: float
         self._segments: list[VideoStreamSegment]
         self._segment_map_by_sequence: dict[int, SegmentMapEntry]
         self._ts_stream_info: TSStreamInfo | None
@@ -271,6 +285,18 @@ class VideoStream:
         基本一度 VideoStream 内部でセットされたら外部から変更されるべきではないので、読み取り専用にしている
         """
         return tuple(self._segments)
+
+
+    @property
+    def playback_duration_seconds(self) -> float:
+        """
+        この視聴セッションで再生できる範囲の長さ (秒)
+        録画中はセッション作成時点の保存済み範囲から安全余裕を差し引いた値になる
+
+        Returns:
+            float: 再生できる範囲の長さ (秒)
+        """
+        return self._playback_duration_seconds
 
 
     @property
@@ -408,10 +434,10 @@ class VideoStream:
         """
 
         if len(self._segments) == 0:
-            segment_count = max(1, math.ceil(self.recorded_program.recorded_video.duration / self._segment_duration_seconds))
+            segment_count = max(1, math.ceil(self._playback_duration_seconds / self._segment_duration_seconds))
             for segment_sequence in range(segment_count):
                 playlist_start_seconds = segment_sequence * self._segment_duration_seconds
-                remaining_duration = self.recorded_program.recorded_video.duration - playlist_start_seconds
+                remaining_duration = self._playback_duration_seconds - playlist_start_seconds
                 duration_seconds = min(self._segment_duration_seconds, max(remaining_duration, 0.001))
                 self._segments.append(VideoStreamSegment(
                     sequence_index = segment_sequence,
@@ -425,7 +451,8 @@ class VideoStream:
 
             logging.info(
                 f'{self.log_prefix} Total {len(self._segments)} virtual segments '
-                f'(segment_duration: {self._segment_duration_seconds:.6f}s).'
+                f'(segment_duration: {self._segment_duration_seconds:.6f}s, '
+                f'playback_duration: {self._playback_duration_seconds:.1f}s).'
             )
 
 

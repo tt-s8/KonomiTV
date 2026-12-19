@@ -12,6 +12,7 @@ from starlette.background import BackgroundTask
 
 from app import logging
 from app.constants import QUALITY
+from app.metadata.RecordedScanTask import RecordedScanTask
 from app.models.RecordedProgram import RecordedProgram
 from app.schemas import OfflineVideoStreamMetadata
 from app.streams.StreamEncodingOptions import (
@@ -98,6 +99,13 @@ async def VideoHLSPlaylistAPI(
     指定された画質に対応する、録画番組のストリーミング用 HLS M3U8 プレイリストを返す。<br>
     この M3U8 プレイリストは仮想的なもので、すべてのセグメントデータがエンコード済みとは限らない。セグメントはリクエストされ次第随時生成される。
     """
+
+    # 録画中は、プレイリストを作る直前に現在の保存済み範囲を DB へ反映する
+    ## 既存セッションのプレイリストは作成時点の範囲で固定されるため、ここで DB を更新しても再生中の範囲は伸びない
+    ## 新しいセッションや画質切り替えで作られるセッションは、開いた時点までの範囲を再生対象にする
+    if recorded_program.recorded_video.status == 'Recording':
+        if await RecordedScanTask().refreshRecordingProgress(recorded_program) is True:
+            await recorded_program.recorded_video.refresh_from_db()
 
     # 品質とオプション指定に対応する録画視聴セッションを作成または取得
     assert stream_quality.quality != 'original'

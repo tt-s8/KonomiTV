@@ -519,3 +519,73 @@ async def test_recorded_folder_moved_outside__hides_records(client: httpx.AsyncC
 
     (moved_out_folder / recorded_path.name).unlink()
     moved_out_folder.rmdir()
+
+
+# -------------------------------------------------------------------------------------
+# 録画中のファイルが一覧へ反映され、再生時間が伸び、完了後に録画済みになるフロー
+# (録画フォルダの監視 → GET /api/videos) - 正常系
+# -------------------------------------------------------------------------------------
+
+
+async def test_recording_file__is_listed_while_growing_and_becomes_recorded(client: httpx.AsyncClient, recorded_folder: Path) -> None:
+    """
+    録画が終わる前に、録画中の番組として一覧へ表示され、ファイルが伸びるにつれて再生時間が更新され、
+    書き込みが止まると録画済みになる
+    """
+
+    await WaitForStartupScan(client)
+    content = (FIXTURES_DIR / 'recorded' / 'terrestrial-tsreplace-h264.ts').read_bytes()
+    # TS パケット境界で分け、約66秒まで保存された状態から残りを追記する
+    split_position = (len(content) * 85 // 100 // 188) * 188
+    folder = recorded_folder / 'chase-recording'
+    folder.mkdir(parents=True, exist_ok=True)
+    staging_path = RECORDED_FOLDER.parent / 'chase-recording.ts'
+    recorded_path = folder / 'chase-recording.ts'
+    staging_path.write_bytes(content[:split_position])
+    # 録画開始から1分以上経った状態を再現する
+    recording_started_at = datetime.now(tz=JST).timestamp() - 70
+    os.utime(staging_path, (recording_started_at, recording_started_at))
+    staging_path.rename(recorded_path)
+
+    # 録画完了を待たずに、録画中の番組として一覧へ表示される
+    async def GetRecordingProgram() -> dict[str, Any] | None:
+        recorded_program = await GetRecordedProgramByPath(client, recorded_path)
+        if recorded_program is not None and recorded_program['recorded_video']['status'] == 'Recording':
+            return recorded_program
+        return None
+    recording_program = await WaitUntil(GetRecordingProgram)
+    initial_duration = recording_program['recorded_video']['duration']
+    assert initial_duration >= 60
+
+    # 残りを少しずつ追記し、録画中として再生時間とファイルサイズが伸びることを確認する
+    remaining = content[split_position:]
+    chunk_size = (len(remaining) // 8 // 188) * 188
+    with recorded_path.open('ab') as file:
+        for offset in range(0, len(remaining), chunk_size):
+            file.write(remaining[offset:offset + chunk_size])
+            file.flush()
+            await asyncio.sleep(1)
+
+    async def GetExtendedRecordingProgram() -> dict[str, Any] | None:
+        recorded_program = await GetRecordedProgramByPath(client, recorded_path)
+        if recorded_program is None:
+            return None
+        recorded_video = recorded_program['recorded_video']
+        if (recorded_video['status'] == 'Recording' and recorded_video['duration'] > initial_duration + 5 and
+            recorded_video['file_size'] == len(content)):
+            return recorded_program
+        return None
+    extended_program = await WaitUntil(GetExtendedRecordingProgram, timeout=40)
+    assert extended_program['recorded_video']['file_size'] == len(content)
+
+    # 書き込みが止まると、録画済みとして最終的な再生時間になる
+    async def GetCompletedProgram() -> dict[str, Any] | None:
+        recorded_program = await GetRecordedProgramByPath(client, recorded_path)
+        if recorded_program is not None and recorded_program['recorded_video']['status'] == 'Recorded':
+            return recorded_program
+        return None
+    completed_program = await WaitUntil(GetCompletedProgram, timeout=60)
+    assert completed_program['recorded_video']['duration'] > initial_duration + 5
+
+    recorded_path.unlink()
+    await WaitUntil(lambda: IsRecordedProgramGone(client, recorded_path))

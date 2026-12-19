@@ -1141,6 +1141,13 @@ async def VideoReanalyzeAPI(
     指定された録画番組のメタデータ（動画情報・番組情報・サムネイル画像・CM 区間情報など）をすべて再解析・再生成する。
     """
 
+    # 録画中はファイル末尾が伸び続けているため、メタデータ全体の再解析は録画完了後に行う
+    if recorded_program.recorded_video.status == 'Recording':
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail = 'Cannot reanalyze metadata while recording',
+        )
+
     try:
         file_path = anyio.Path(recorded_program.recorded_video.file_path)
         # メタデータ再解析を実行
@@ -1330,6 +1337,13 @@ async def VideoThumbnailRegenerateAPI(
     指定された録画番組のサムネイル画像（代表サムネイル画像・シークバー用サムネイルタイル画像）を再生成する。<br>
     サムネイル画像の再生成には数分程度かかる場合がある。
     """
+
+    # 録画中は再生時間が伸び続けているため、サムネイル生成は録画完了後に行う
+    if recorded_program.recorded_video.status == 'Recording':
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail = 'Cannot regenerate thumbnails while recording',
+        )
 
     try:
         # RecordedProgram モデルを schemas.RecordedProgram に変換
