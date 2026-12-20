@@ -67,9 +67,15 @@ class ThumbnailGenerator:
     CANDIDATE_RANGE_RATIOS: ClassVar[tuple[tuple[float, float], ...]] = ((0.23, 0.26), (0.60, 0.70))
 
     # チャプターファイル (.chapter.txt) があるときの、代表サムネイルの候補区間の設定
-    ## CM などの区間を除いた「本編」だけを対象に、CANDIDATE_RANGE_RATIOS の割合で候補区間を作り直す
-    CHAPTER_BOUNDARY_MARGIN_SEC: ClassVar[float] = 1.0  # 除外する区間との境界から、本編側に空ける余白 (チャプター位置のずれ対策) (秒)
+    ## CM などの区間を除いた「本編」だけを対象に、境界の前後を切り取ったうえで全体の 5~95% を候補区間とする
+    ## CM 明け直後の提供クレジットや CM 入り直前、OP・ED が候補に入りにくくなる
+    CHAPTER_CANDIDATE_RANGE_RATIOS: ClassVar[tuple[tuple[float, float], ...]] = ((0.05, 0.95),)
+    CHAPTER_BOUNDARY_MARGIN_SEC: ClassVar[float] = 30.0  # 除外する区間との境界から、本編側に空ける余白 (秒)
+    # 余白で削りすぎて本編が足りなくなったときは、余白を段階的に縮めて再試行する
+    CHAPTER_BOUNDARY_MARGIN_FALLBACK_SECS: ClassVar[tuple[float, ...]] = (15.0, 5.0, 1.0)
     CHAPTER_MIN_MAIN_DURATION_SEC: ClassVar[float] = 60.0  # 除外後に残る本編の合計がこれより短いときは、チャプターを信用せず従来の候補区間を使う (秒)
+    # 除外前の本編合計が番組全体のこの割合未満のときも、チャプターが途中までしか付いていないとみなして従来の候補区間を使う
+    CHAPTER_MIN_MAIN_RATIO: ClassVar[float] = 0.3
 
     # サムネイル情報のバージョン
     THUMBNAIL_INFO_VERSION: ClassVar[int] = 1
@@ -482,7 +488,9 @@ class ThumbnailGenerator:
 
         除外する区間は、名前が CM で始まるチャプター (CM, CM?) と、名前が「A15Sec」のように「数字 + Sec」で終わるチャプター。
         後者は、名前の数字がその区間の長さ (秒) を表す、5~60 秒程度の短い区間で、次回予告や提供表示、CM と見分けにくい区間などが含まれる。
-        本編の区間をつなげた時間 (CM などを除いた時間) に対して CANDIDATE_RANGE_RATIOS の割合で候補区間を取り、実際の時刻に戻す。
+        除外した区間との境界から本編側に CHAPTER_BOUNDARY_MARGIN_SEC 秒の余白を空け (CM 明け直後の提供クレジットや
+        CM 入り直前を候補から外すため) 、残った本編をつなげた時間の 5~95% を候補区間として実際の時刻に戻す。
+        余白で削りすぎて本編が足りなくなったときは、余白を段階的に縮めて再試行する。
 
         Args:
             chapters (list[tuple[int, str, float]]): チャプターのリスト (番号, 名前, 時刻 (秒))
@@ -506,8 +514,7 @@ class ThumbnailGenerator:
 
         # 本編の区間を求める (CM と「〜Sec」の短い区間を除外し、番組の時間範囲に収める)
         program_start, program_end = program_time_range
-        margin = cls.CHAPTER_BOUNDARY_MARGIN_SEC
-        main_sections: list[tuple[float, float]] = []
+        raw_main_sections: list[tuple[float, float]] = []
         for name, start, end in chapter_sections:
             if name.startswith('CM') or re.search(r'\d+Sec$', name, re.IGNORECASE):
                 continue
@@ -516,22 +523,33 @@ class ThumbnailGenerator:
             if end <= start:
                 continue
             # 直前の本編とつながっているとき (A, A のように本編が複数のチャプターに分かれているとき) は1つの区間にまとめる
-            if len(main_sections) > 0 and abs(main_sections[-1][1] - start) < 0.01:
-                main_sections[-1] = (main_sections[-1][0], end)
+            if len(raw_main_sections) > 0 and abs(raw_main_sections[-1][1] - start) < 0.01:
+                raw_main_sections[-1] = (raw_main_sections[-1][0], end)
             else:
-                main_sections.append((start, end))
+                raw_main_sections.append((start, end))
+
+        # 本編が番組全体のごく一部しかないときは、チャプターが途中までしか付いていない可能性が高いので使わない
+        raw_main_duration = sum(end - start for start, end in raw_main_sections)
+        if raw_main_duration < (program_end - program_start) * cls.CHAPTER_MIN_MAIN_RATIO:
+            return None
 
         # 除外する区間との境界から余白を空ける (余白で無くなる短い区間は捨てる)
-        main_sections = [(start + margin, end - margin) for start, end in main_sections if end - start > margin * 2]
+        ## 余白で削りすぎて本編が足りなくなったときは、余白を段階的に縮めて再試行する
+        main_sections: list[tuple[float, float]] = []
+        main_duration = 0.0
+        for margin in (cls.CHAPTER_BOUNDARY_MARGIN_SEC, *cls.CHAPTER_BOUNDARY_MARGIN_FALLBACK_SECS):
+            main_sections = [(start + margin, end - margin) for start, end in raw_main_sections if end - start > margin * 2]
+            main_duration = sum(end - start for start, end in main_sections)
+            if main_duration >= cls.CHAPTER_MIN_MAIN_DURATION_SEC:
+                break
 
         # 除外後に残る本編が短すぎるときは、チャプターが想定と違う可能性が高いので使わない
-        main_duration = sum(end - start for start, end in main_sections)
         if main_duration < cls.CHAPTER_MIN_MAIN_DURATION_SEC:
             return None
 
         # 本編だけをつなげた時間に対する割合で候補区間を取り、実際の時刻に戻す (本編の区間をまたぐときは分割される)
         candidate_ranges: list[tuple[float, float]] = []
-        for start_ratio, end_ratio in cls.CANDIDATE_RANGE_RATIOS:
+        for start_ratio, end_ratio in cls.CHAPTER_CANDIDATE_RANGE_RATIOS:
             virtual_start = main_duration * start_ratio
             virtual_end = main_duration * end_ratio
             section_offset = 0.0  # この本編の区間より前にある、本編の合計時間
