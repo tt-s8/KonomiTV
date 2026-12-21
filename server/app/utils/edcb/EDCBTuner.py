@@ -111,7 +111,7 @@ class EDCBTuner:
         self._edcb_pipe_stream_reader: PipeStreamReader | None = None
 
         # 録画中のチューナー (EpgDataCap_Bon) の出力を共用して視聴しているかどうか
-        ## 空きチューナーが無いとき、同じチャンネルを録画中のチューナーがあれば、その出力を借りて視聴する
+        ## 同じチャンネルを録画中のチューナーがあれば、空きチューナーの有無にかかわらずその出力を借りて視聴する
         ## True のときの _edcb_process_id は、NetworkTV として起動したものではなく、EpgTimerSrv が録画に使っているプロセスの ID
         ## そのため、チューナーを閉じるときに EDCB 側のチューナーを閉じてはいけない (録画が止まってしまう)
         self._is_recording_tuner_shared: bool = False
@@ -247,7 +247,33 @@ class EDCBTuner:
         self.transport_stream_id = transport_stream_id
 
         # チューナーを再利用してチャンネルを切り替えるときのために、録画中のチューナーの共用状態をリセットする
+        ## リセット前の共用状態は、起動したままの自分の視聴用チューナーがあるかどうかの判定に使う
+        was_recording_tuner_shared = self._is_recording_tuner_shared
         self._is_recording_tuner_shared = False
+
+        self._state = 'Starting'
+
+        # まず、同じチャンネル (物理チャンネル) を録画中のチューナーがないか確認する
+        ## 空きチューナーの有無にかかわらず、録画中のチューナーがあればその出力を借りて視聴する
+        ## 視聴用にチューナーを占有しないため、空きチューナーをほかの録画や視聴に残せる
+        ## 確認に失敗した (None が返った) ときは、従来どおり自分の視聴用チューナーの起動に進む
+        recording_process_id = await self.__findRecordingTunerProcessID(network_id, transport_stream_id)
+        if recording_process_id is not None:
+            logging.info(
+                f'[EDCBTuner] Sharing the recording tuner. '
+                f'(process_id: {recording_process_id}, onid: {network_id}, tsid: {transport_stream_id})'
+            )
+            # 再利用待ちで起動したままの自分の視聴用チューナーが残っているときは閉じる
+            ## 共用中は close() が EDCB 側のチューナーを閉じないため、閉じずに切り替えると
+            ## 起動したままの視聴用チューナーが誰にも管理されずに残ってしまう
+            if self._edcb_process_id is not None and was_recording_tuner_shared is False:
+                edcb = CtrlCmdUtil()
+                if await edcb.sendNwTVIDClose(self._edcb_networktv_id) is False:
+                    logging.warning(f'Failed to close EDCB NetworkTV (ID: {self._edcb_networktv_id}). The tuner may have already been closed.')
+            self._edcb_process_id = recording_process_id
+            self._is_recording_tuner_shared = True
+            self._state = 'Active'
+            return True
 
         # edcb.sendNwTVIDSetCh() に渡す辞書
         set_ch_info: SetChInfo = {
@@ -272,13 +298,9 @@ class EDCBTuner:
             'use_bon_ch': True,
         }
 
-        # チューナーを起動する
+        # 自分の視聴用チューナーを起動する
         ## ほかのタスクがチューナーを閉じている (Idling -> Offline) などで空きがない場合があるのでいくらかリトライする
-        self._state = 'Starting'
-        set_ch_started_at = time.monotonic()
-        set_ch_timeout = set_ch_started_at + 5  # 現在時刻から5秒後
-        recording_tuner_check_at = set_ch_started_at + 1  # 録画中のチューナーを確認する時刻
-        is_recording_tuner_checked = False
+        set_ch_timeout = time.monotonic() + 5  # 現在時刻から5秒後
         while True:
 
             # チューナーの起動（あるいはチャンネル変更）を試す
@@ -289,23 +311,19 @@ class EDCBTuner:
             if self._edcb_process_id is not None or time.monotonic() >= set_ch_timeout:
                 break
 
-            # しばらく経っても起動できないときは、同じチャンネル (物理チャンネル) を録画中のチューナーがないか確認する
-            ## 空きチューナーが録画に使われていても、録画中のチャンネルだけは、そのチューナーの出力を借りて視聴できる
-            ## ほかのタスクがチューナーを閉じている最中の一時的な失敗は 0.25 秒程度で解消するので、少し待ってから確認する
-            ## (空きチューナーがあれば、録画中のチューナーに依存しない専用のチューナーを優先して使う)
-            if is_recording_tuner_checked is False and time.monotonic() >= recording_tuner_check_at:
-                is_recording_tuner_checked = True
-                recording_process_id = await self.__findRecordingTunerProcessID(network_id, transport_stream_id)
-                if recording_process_id is not None:
-                    logging.info(
-                        f'[EDCBTuner] No free tuner. Sharing the recording tuner. '
-                        f'(process_id: {recording_process_id}, onid: {network_id}, tsid: {transport_stream_id})'
-                    )
-                    self._edcb_process_id = recording_process_id
-                    self._is_recording_tuner_shared = True
-                    break
-
             await asyncio.sleep(0.5)
+
+        # 自分の視聴用チューナーを起動できなかったときは、録画中のチューナーをもう一度確認する
+        ## 最初の確認の直後に同じチャンネルの録画が始まった場合でも、その出力を借りて視聴できるようにするため
+        if self._edcb_process_id is None:
+            recording_process_id = await self.__findRecordingTunerProcessID(network_id, transport_stream_id)
+            if recording_process_id is not None:
+                logging.info(
+                    f'[EDCBTuner] Sharing the recording tuner. '
+                    f'(process_id: {recording_process_id}, onid: {network_id}, tsid: {transport_stream_id})'
+                )
+                self._edcb_process_id = recording_process_id
+                self._is_recording_tuner_shared = True
 
         # チューナーの起動に失敗した
         if self._edcb_process_id is None:
