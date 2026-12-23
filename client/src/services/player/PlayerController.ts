@@ -694,7 +694,11 @@ class PlayerController {
                             const recording_start_time = player_store.recorded_program.recorded_video.recording_start_time!;
                             const recording_start_epoch = dayjs(recording_start_time).unix();
                             const video_id = player_store.recorded_program.id;
-                            let fetched_until_time = initial_comments.fetched_until_time!;
+                            // 過去ログ API の反映遅れで開いた時点の末尾付近が欠けているため、
+                            // 差分取得は最後に取得できたコメントの時刻から開始して欠けを埋め直す
+                            let fetched_until_time = initial_comments.comments.length > 0
+                                ? initial_comments.comments[initial_comments.comments.length - 1].time
+                                : initial_comments.fetched_until_time!;
                             let next_comment_id = initial_comments.comments.length;
 
                             // 過去ログ API と NX-Jikkyo 先行取得の両方から同じコメントが届くため、投稿時刻・投稿者・本文で重複を除く
@@ -778,7 +782,7 @@ class PlayerController {
                                                 {ping: {content: 'rs:0'}},
                                                 {ping: {content: 'ps:0'}},
                                                 {thread: {version: '20061206', thread: message.data.threadId,
-                                                    threadkey: message.data.yourPostKey ?? null, user_id: '', res_from: -1000}},
+                                                    threadkey: message.data.yourPostKey ?? null, user_id: '', res_from: -10000}},
                                                 {ping: {content: 'pf:0'}},
                                                 {ping: {content: 'rf:0'}},
                                             ]));
@@ -833,7 +837,12 @@ class PlayerController {
                                 }
                                 if (additional_comments.is_success === true &&
                                     additional_comments.fetched_until_time !== null) {
-                                    fetched_until_time = additional_comments.fetched_until_time;
+                                    // 反映遅れ分が埋まるまで差分取得を繰り返せるよう、
+                                    // 取得済み位置は実際に取得できた最後のコメントの時刻までしか進めない
+                                    if (additional_comments.comments.length > 0) {
+                                        fetched_until_time = Math.max(fetched_until_time,
+                                            additional_comments.comments[additional_comments.comments.length - 1].time);
+                                    }
                                     append_comments(additional_comments.comments.filter(
                                         (comment) => comment.time <= release_until));
                                     // 再生位置より先の分はバッファへ戻し、追いついたら解放する
