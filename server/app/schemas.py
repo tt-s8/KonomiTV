@@ -818,6 +818,8 @@ class JikkyoComments(BaseModel):
     detail: str
     # 録画開始時刻から何秒後までコメントを取得したか (追いかけ再生での差分取得用、取得できなかった場合は None)
     fetched_until_time: float | None = None
+    # 実況チャンネル ID (ex: jk101、追いかけ再生で NX-Jikkyo へ先行接続するために使う)
+    jikkyo_channel_id: str | None = None
 
 class ThirdpartyAuthURL(BaseModel):
     authorization_url: str

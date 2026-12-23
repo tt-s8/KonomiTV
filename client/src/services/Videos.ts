@@ -211,6 +211,7 @@ export interface IJikkyoComments {
     comments: IJikkyoComment[];
     detail: string;
     fetched_until_time: number | null;
+    jikkyo_channel_id: string | null;
 }
 
 
@@ -366,6 +367,7 @@ class Videos {
                 comments: [],
                 detail: '過去ログコメントを取得できませんでした。',
                 fetched_until_time: null,
+                jikkyo_channel_id: null,
             };
         }
 

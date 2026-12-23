@@ -1268,6 +1268,7 @@ async def VideoJikkyoCommentsAPI(
                 comment.time += since
         # 取得済み範囲の終端 (録画開始時刻からの相対秒数) を返し、次回の差分取得の開始位置に使えるようにする
         jikkyo_comments.fetched_until_time = (recording_end_time - recording_start_time).total_seconds()
+        jikkyo_comments.jikkyo_channel_id = jikkyo_client.jikkyo_id
 
         if recorded_program.recorded_video.container_format != 'MPEG-TS' and jikkyo_comments.comments:
             # PSI/SI の書庫があればそこから動画のカット編集情報を抽出して過去ログコメントのタイミングを調節する
