@@ -113,6 +113,38 @@ def GetTimeTableSubchannelGroupKey(channel_row: dict[str, Any]) -> TimeTableSubc
     return None
 
 
+def IsReservationCoveringProgram(
+    program_start_time: datetime,
+    program_end_time: datetime,
+    reservation_start_time: datetime,
+    reservation_end_time: datetime,
+) -> bool:
+    """
+    予約が番組全体をほぼカバーしているかどうかを判定する
+
+    時刻指定のプログラム予約が番組の一部だけをカバーしている場合に、
+    番組全体が予約済みであるかのように表示しないための判定。
+    EIT のずれや録画マージン程度の誤差は許容する。
+
+    Args:
+        program_start_time (datetime): 番組の開始時刻
+        program_end_time (datetime): 番組の終了時刻
+        reservation_start_time (datetime): 予約の開始時刻
+        reservation_end_time (datetime): 予約の終了時刻
+
+    Returns:
+        bool: 予約が番組全体をほぼカバーしていれば True
+    """
+
+    # 開始・終了それぞれ2分までのずれは全体カバーとみなす
+    ## 短い番組では許容誤差が番組長の1割を超えないようにする
+    tolerance = min(timedelta(minutes=2), (program_end_time - program_start_time) / 10)
+    return (
+        reservation_start_time <= program_start_time + tolerance and
+        reservation_end_time >= program_end_time - tolerance
+    )
+
+
 def DecodeEDCBEventInfo(event_info: EventInfo) -> schemas.Program:
     """
     EDCB の EventInfo オブジェクトを schemas.Program オブジェクトに変換する
@@ -683,14 +715,22 @@ async def TimeTableAPI(
             if program_id in reservations_by_program_id:
                 program_row['reservation'] = reservations_by_program_id[program_id]
             else:
-                # 予約の EID が一致しない場合でも、同一チャンネルかつ同一時間帯で重なる予約があれば暫定的に紐付ける
+                # 予約の EID が一致しない場合でも、同一チャンネルかつ番組全体をほぼカバーする予約があれば暫定的に紐付ける
                 ## スポーツ中継の延長などで EIT[p/f] と EIT[schedule] が一時的にずれるケースを救済する
+                ## 時刻指定のプログラム予約が番組の一部だけをカバーしている場合は、番組全体が予約済みとは判定しない
                 fallback_reservation = None
                 fallback_reservations = reservations_by_channel_time.get(channel_id, [])
                 if fallback_reservations:
                     best_overlap_seconds = 0
                     best_overlap_index = -1
                     for index, fallback in enumerate(fallback_reservations):
+                        if IsReservationCoveringProgram(
+                            program_start_time,
+                            program_end_time,
+                            fallback['start_time'],
+                            fallback['end_time'],
+                        ) is False:
+                            continue
                         overlap_start_time = max(program_start_time, fallback['start_time'])
                         overlap_end_time = min(program_end_time, fallback['end_time'])
                         overlap_seconds = (overlap_end_time - overlap_start_time).total_seconds()
