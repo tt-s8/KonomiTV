@@ -403,7 +403,7 @@ async def test_playlist__recording_returns_snapshot_until_saved_tail(client: htt
         assert snapshot_out_of_range_response.status_code == 416
         assert snapshot_out_of_range_response.headers['Content-Range'] == f'bytes */{snapshot_size}'
 
-        # 同じセッションでは、録画が進んでもスナップショットの長さが変わらない
+        # 同じセッションで、録画が進んでいなければスナップショットの長さは変わらない
         snapshot_range_again_response = await client.get(
             f'/api/videos/{recorded_program["id"]}/download',
             params = snapshot_params,
@@ -411,6 +411,92 @@ async def test_playlist__recording_returns_snapshot_until_saved_tail(client: htt
         )
         assert snapshot_range_again_response.status_code == 206, snapshot_range_again_response.text
         assert snapshot_range_again_response.headers['Content-Range'] == f'bytes 0-1023/{snapshot_size}'
+    finally:
+        recorded_path.unlink(missing_ok=True)
+        async def IsRecordedProgramGone() -> bool:
+            return await GetRecordedProgramByPath(client, recorded_path) is None
+        await WaitUntil(IsRecordedProgramGone)
+
+
+async def test_download__recording_snapshot_extends_as_recording_progresses(
+    client: httpx.AsyncClient,
+    recorded_folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    録画中のオリジナル画質スナップショット配信では、録画が進むと同じセッションの全体サイズが伸びる
+    """
+
+    from app.routers import VideosRouter
+
+    # テストでは終端の伸長確認の間引きを無効化する
+    monkeypatch.setattr(VideosRouter, 'RECORDING_SNAPSHOT_EXTENSION_INTERVAL_SECONDS', 0.0)
+
+    await WaitForStartupScan(client)
+
+    # フィクスチャの大半だけを置き、録画途中の状態を再現する
+    ## 登録条件の60秒を超えるよう85%まで置き、残りを後から追記して録画の進行を再現する
+    fixture_path = FIXTURES_DIR / 'recorded' / STREAMING_FIXTURE_FILE_NAME
+    fixture_bytes = await asyncio.to_thread(fixture_path.read_bytes)
+    partial_size = (len(fixture_bytes) * 85 // 100 // 188) * 188
+    staging_path = RECORDED_FOLDER.parent / 'chase-extending.ts'
+    await asyncio.to_thread(staging_path.write_bytes, fixture_bytes[:partial_size])
+    recorded_folder.mkdir(parents=True, exist_ok=True)
+    recorded_path = recorded_folder / 'chase-extending.ts'
+    await asyncio.to_thread(staging_path.rename, recorded_path)
+
+    try:
+        recorded_program = await WaitUntil(lambda: GetRecordedProgramByPath(client, recorded_path))
+        recorded_video_id = recorded_program['recorded_video']['id']
+        now = datetime.now(tz=JST)
+        os.utime(recorded_path, (now.timestamp(), now.timestamp()))
+        await RecordedVideo.filter(id=recorded_video_id).update(
+            status = 'Recording',
+            file_modified_at = now,
+        )
+
+        snapshot_params = {'snapshot_session': 'e2e-original-recording-snapshot-extending'}
+        first_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': 'bytes=0-1023'},
+        )
+        assert first_response.status_code == 206, first_response.text
+        first_match = re.fullmatch(r'bytes 0-1023/(\d+)', first_response.headers['Content-Range'])
+        assert first_match is not None
+        first_snapshot_size = int(first_match.group(1))
+        assert 0 < first_snapshot_size < partial_size
+
+        # 録画が進んで残りが書き込まれた状態を再現する
+        def AppendRemaining() -> None:
+            with recorded_path.open('ab') as file:
+                file.write(fixture_bytes[partial_size:])
+        await asyncio.to_thread(AppendRemaining)
+        now = datetime.now(tz=JST)
+        os.utime(recorded_path, (now.timestamp(), now.timestamp()))
+
+        # 同じセッションでも全体サイズが伸び、ETag は変わらない
+        second_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': 'bytes=0-1023'},
+        )
+        assert second_response.status_code == 206, second_response.text
+        second_match = re.fullmatch(r'bytes 0-1023/(\d+)', second_response.headers['Content-Range'])
+        assert second_match is not None
+        second_snapshot_size = int(second_match.group(1))
+        assert second_snapshot_size > first_snapshot_size
+        assert second_response.headers['ETag'] == first_response.headers['ETag']
+
+        # 伸びた終端付近も読み出せる
+        tail_response = await client.get(
+            f'/api/videos/{recorded_program["id"]}/download',
+            params = snapshot_params,
+            headers = {'Range': f'bytes={second_snapshot_size - 188}-{second_snapshot_size - 1}'},
+        )
+        assert tail_response.status_code == 206, tail_response.text
+        assert len(tail_response.content) == 188
+        assert tail_response.content[0] == 0x47
     finally:
         recorded_path.unlink(missing_ok=True)
         async def IsRecordedProgramGone() -> bool:

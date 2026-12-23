@@ -68,9 +68,15 @@ RECORDING_SNAPSHOT_KEYFRAME_ALLOWANCE_SECONDS = 2.0
 
 # 録画中スナップショット配信のセッションを保持する時間 (秒) と最大件数
 ## プレイヤーは再生・シークのたびに同じセッション ID で Range リクエストを送るため、
-## セッションごとに終端位置を固定して保持し、期限切れや上限超過の古いものから破棄する
+## セッションごとに終端位置を保持し、期限切れや上限超過の古いものから破棄する
 RECORDING_SNAPSHOT_SESSION_TTL_SECONDS = 6 * 60 * 60
 RECORDING_SNAPSHOT_SESSION_MAX_COUNT = 256
+
+# 録画の進行に合わせてスナップショットの終端を伸ばすか確認する間隔 (秒) と、伸ばす最小の増加量 (秒)
+## Range リクエストのたびに録画進捗の再計算とキーフレーム探索を行うと負荷が高いため、確認は間引き、
+## 保存済み再生時間が前回からこの秒数以上伸びた場合にのみ終端を更新する
+RECORDING_SNAPSHOT_EXTENSION_INTERVAL_SECONDS = 5.0
+RECORDING_SNAPSHOT_EXTENSION_MIN_GROWTH_SECONDS = 5.0
 
 @dataclass(slots=True)
 class RecordingSnapshotSession:
@@ -79,15 +85,17 @@ class RecordingSnapshotSession:
 
     Args:
         snapshot_size (int): 配信する範囲のバイト数 (スナップショットの終端位置)
-        snapshot_duration (float): スナップショット作成時点の保存済み再生時間 (秒)
+        snapshot_duration (float): 終端位置を求めた時点の保存済み再生時間 (秒)
         last_accessed_at (float): 最終アクセス時刻 (time.monotonic() の値)
+        last_extension_checked_at (float): 終端を伸ばすか最後に確認した時刻 (time.monotonic() の値)
     """
 
-    # 将来的に録画の進行に合わせて再生可能な範囲を伸ばす方式へ移行する場合は、
-    # このセッションの snapshot_size / snapshot_duration を更新して終端を伸ばす想定
+    # 録画が進むたびに snapshot_size / snapshot_duration を更新して終端を伸ばす
+    ## プレイヤーから見た全体サイズが再生中に増える形になる
     snapshot_size: int
     snapshot_duration: float
     last_accessed_at: float
+    last_extension_checked_at: float
 
 
 # 録画中スナップショット配信のセッションキャッシュ
@@ -99,8 +107,9 @@ async def ResolveRecordingSnapshotSize(recorded_program: RecordedProgram, snapsh
     """
     録画中スナップショット配信で配信する範囲のバイト数を解決する
 
-    初回リクエスト時に開いた時点の保存済み範囲から終端位置を求めてセッションに固定し、
-    以降の Range リクエストでは同じ終端位置を返し続ける
+    初回リクエスト時に開いた時点の保存済み範囲から終端位置を求めてセッションに保持し、
+    以降の Range リクエストでは録画の進行に合わせて終端位置を伸ばしていく
+    プレイヤーから見た全体サイズは再生中に増えていく
 
     Args:
         recorded_program (RecordedProgram): 録画中の録画番組
@@ -119,21 +128,28 @@ async def ResolveRecordingSnapshotSize(recorded_program: RecordedProgram, snapsh
     for key in expired_keys:
         del _recording_snapshot_sessions[key]
 
-    # 同じセッションの終端位置は、録画が進んでも開いた時点の範囲で固定する
     cache_key = (recorded_program.id, snapshot_session)
     cached_session = _recording_snapshot_sessions.get(cache_key)
+
+    # 既存セッションでは、確認間隔が空いていなければ現在の終端位置をそのまま返す
     if cached_session is not None:
         cached_session.last_accessed_at = now
-        return cached_session.snapshot_size
+        if now - cached_session.last_extension_checked_at < RECORDING_SNAPSHOT_EXTENSION_INTERVAL_SECONDS:
+            return cached_session.snapshot_size
+        cached_session.last_extension_checked_at = now
 
-    # スナップショットを作る直前に、現在の保存済み範囲を DB へ反映する
+    # 現在の保存済み範囲を DB へ反映する
     if await RecordedScanTask().refreshRecordingProgress(recorded_program) is True:
         await recorded_program.recorded_video.refresh_from_db()
 
     # 安全余裕を差し引いても再生できる範囲がなければ、まだスナップショットを作れない
     duration = recorded_program.recorded_video.duration
     if duration <= RECORDING_SNAPSHOT_SAFETY_SECONDS:
-        return None
+        return cached_session.snapshot_size if cached_session is not None else None
+
+    # 既存セッションでは、保存済み再生時間が十分に伸びていない間は終端位置を更新しない
+    if cached_session is not None and duration - cached_session.snapshot_duration < RECORDING_SNAPSHOT_EXTENSION_MIN_GROWTH_SECONDS:
+        return cached_session.snapshot_size
 
     # 保存済み末尾から安全余裕を差し引いた時刻付近のキーフレーム位置を終端にする
     ## 事前確保された録画ファイルでも、ゼロ埋め領域ではなく有効な TS データの範囲内で探索できる
@@ -159,9 +175,22 @@ async def ResolveRecordingSnapshotSize(recorded_program: RecordedProgram, snapsh
             f'[video_id: {recorded_program.id}]',
             exc_info=ex,
         )
-        return None
+        # 終端の更新に失敗しても、既存セッションでは前回の終端位置で配信を続ける
+        return cached_session.snapshot_size if cached_session is not None else None
     if snapshot_size <= 0:
-        return None
+        return cached_session.snapshot_size if cached_session is not None else None
+
+    # 既存セッションの終端を伸ばす (縮むことはない)
+    if cached_session is not None:
+        if snapshot_size > cached_session.snapshot_size:
+            logging.info(
+                f'[VideosRouter][ResolveRecordingSnapshotSize] Recording snapshot extended. '
+                f'[video_id: {recorded_program.id}, duration: {cached_session.snapshot_duration:.1f}s -> {duration:.1f}s, '
+                f'snapshot_size: {cached_session.snapshot_size} -> {snapshot_size}]'
+            )
+            cached_session.snapshot_size = snapshot_size
+            cached_session.snapshot_duration = duration
+        return cached_session.snapshot_size
 
     # セッション数が上限を超えたら、最も長く使われていないセッションから破棄する
     while len(_recording_snapshot_sessions) >= RECORDING_SNAPSHOT_SESSION_MAX_COUNT:
@@ -174,6 +203,7 @@ async def ResolveRecordingSnapshotSize(recorded_program: RecordedProgram, snapsh
         snapshot_size = snapshot_size,
         snapshot_duration = duration,
         last_accessed_at = now,
+        last_extension_checked_at = now,
     )
 
     logging.info(
@@ -1116,8 +1146,9 @@ async def VideoDownloadAPI(
     """
     指定された録画番組に対応する録画ファイルをダウンロードする。<br>
     この API は、mpeg2toh264 を使い、ブラウザ側で MPEG-2 映像を H.264 にリアルタイム変換して再生する際にも利用される。<br>
-    録画中の番組は、snapshot_session を指定した場合に限り、開いた時点までに保存された範囲だけを
+    録画中の番組は、snapshot_session を指定した場合に限り、保存済み範囲だけを
     その長さの完成ファイルとして配信する (追いかけ再生のオリジナル画質用)。
+    配信範囲の終端は録画の進行に合わせて伸びていく。
     """
 
     # ファイルパスとファイル名を取得
@@ -1157,7 +1188,8 @@ async def VideoDownloadAPI(
                 detail = 'The recorded video is recording',
             )
 
-        # セッションごとに固定した終端位置までの範囲を、その長さの完成ファイルとして配信する
+        # セッションごとに保持した終端位置までの範囲を、その長さの完成ファイルとして配信する
+        ## 終端位置は録画の進行に合わせて伸びていくため、プレイヤーから見た全体サイズも増えていく
         ## 物理ファイル全体を渡すと、事前確保されたゼロ埋め領域までプレイヤーが読みに行ってしまう
         snapshot_size = await ResolveRecordingSnapshotSize(recorded_program, snapshot_session)
         if snapshot_size is None:
@@ -1176,6 +1208,8 @@ async def VideoDownloadAPI(
             media_type = media_type,
             stat_result = stat_result,
             file_size = min(snapshot_size, stat_result.st_size),
+            # 終端が伸びても ETag が変わらないよう、セッションを識別する文字列から生成する
+            etag_seed = f'recording-snapshot-{recorded_program.id}-{snapshot_session}',
         )
 
     # 録画ファイルをダウンロードさせる

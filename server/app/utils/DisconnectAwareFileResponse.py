@@ -41,6 +41,7 @@ class DisconnectAwareFileResponse(FileResponse):
         stat_result: os.stat_result | None = None,
         content_disposition_type: str = 'attachment',
         file_size: int | None = None,
+        etag_seed: str | None = None,
     ) -> None:
         """
         Args:
@@ -53,10 +54,12 @@ class DisconnectAwareFileResponse(FileResponse):
             stat_result (os.stat_result | None): ファイルの stat 結果 (file_size 指定時は必須)
             content_disposition_type (str): Content-Disposition の種別
             file_size (int | None): 物理ファイルより短い範囲だけを配信するときの仮想ファイルサイズ
+            etag_seed (str | None): ETag の生成に使う文字列 (仮想ファイルサイズが変わっても ETag を固定したい場合に指定する)
         """
 
         # 配信する範囲の長さを保持する (None の場合は物理ファイル全体を配信する)
         self.file_size = file_size
+        self.etag_seed = etag_seed
 
         # Starlette は stat_result.st_size をファイルサイズとして Range を解析するため、
         # スナップショット配信では st_size だけを仮想ファイルサイズに差し替えた stat 結果を渡す
@@ -104,8 +107,9 @@ class DisconnectAwareFileResponse(FileResponse):
 
         # 録画中ファイルは更新日時が変わり続けるため、そのままでは ETag や Last-Modified が
         # リクエストごとに変わってしまい、If-Range 付きの Range リクエストが効かなくなる
-        # スナップショットはセッション内で不変の完成ファイルとして扱い、検証子も固定する
-        etag_base = f'{self.path}-{self.file_size}'
+        # スナップショットは録画の進行に合わせて仮想ファイルサイズが伸びていくため、
+        # サイズではなくセッションを識別する文字列から ETag を作り、検証子を固定する
+        etag_base = self.etag_seed if self.etag_seed is not None else f'{self.path}-{self.file_size}'
         self.headers['content-length'] = str(self.file_size)
         self.headers['last-modified'] = formatdate(0, usegmt=True)
         self.headers['etag'] = f'"{hashlib.md5(etag_base.encode(), usedforsecurity=False).hexdigest()}"'

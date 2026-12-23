@@ -515,7 +515,7 @@ class PlayerController {
                     const streaming_api_base_url = `${Utils.api_base_url}/streams/video/${player_store.recorded_program.id}`;
                     // MPEG-TS コンテナに格納された MPEG-2 映像の場合のみ、mpeg2toh264 によるオリジナル画質を利用可能とする
                     // 現状 MPEG-TS コンテナに格納された H.264/H.265 映像には対応していない
-                    // 録画中も、開いた時点までに保存された範囲だけを配信するスナップショットとして再生できる
+                    // 録画中も、保存済み範囲だけを配信するスナップショットとして再生できる (終端は録画の進行に合わせて伸びる)
                     const recorded_video = player_store.recorded_program.recorded_video;
                     const is_original_quality_available = (
                         recorded_video.container_format === 'MPEG-TS' &&
@@ -523,8 +523,8 @@ class PlayerController {
                     );
                     if (is_original_quality_available === true) {
                         // オリジナル画質は常に画質リストの先頭に追加する
-                        // 録画中はスナップショットセッション ID を付け、開いた時点の保存済み範囲で終端を固定する
-                        // プレイヤーを再起動すると新しいセッション ID が生成され、その時点までの続きが再生対象になる
+                        // 録画中はスナップショットセッション ID を付ける
+                        // サーバー側でセッションごとに終端位置を保持し、録画が進むたびに全体サイズを伸ばしていく
                         const original_quality_url = recorded_video.status === 'Recording'
                             ? `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?snapshot_session=${crypto.randomUUID().split('-')[0]}`
                             : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download`;
