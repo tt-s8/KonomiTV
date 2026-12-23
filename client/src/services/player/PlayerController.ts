@@ -190,6 +190,7 @@ class PlayerController {
         video_streaming_quality: VideoStreamingQuality;
         video_data_saver_mode: boolean;
         video_24fps_mode: boolean;
+        video_chase_playback_original_quality: boolean;
     } {
         const settings_store = useSettingsStore();
         // モバイル回線向けの画質プロファイルを返す
@@ -202,6 +203,7 @@ class PlayerController {
                 video_streaming_quality: settings_store.settings.video_streaming_quality_cellular,
                 video_data_saver_mode: settings_store.settings.video_data_saver_mode_cellular,
                 video_24fps_mode: settings_store.settings.video_24fps_mode_cellular,
+                video_chase_playback_original_quality: settings_store.settings.video_chase_playback_original_quality,
             };
         // Wi-Fi 回線向けの画質プロファイルを返す
         } else {
@@ -213,6 +215,7 @@ class PlayerController {
                 video_streaming_quality: settings_store.settings.video_streaming_quality,
                 video_data_saver_mode: settings_store.settings.video_data_saver_mode,
                 video_24fps_mode: settings_store.settings.video_24fps_mode,
+                video_chase_playback_original_quality: settings_store.settings.video_chase_playback_original_quality,
             };
         }
     }
@@ -559,6 +562,14 @@ class PlayerController {
                         // DPlayer は表示名と完全一致する画質を選ぶため、1080p-60fps のみ表示名へ変換する
                         default_quality = this.quality_profile.video_streaming_quality === '1080p-60fps' ?
                             '1080p (60fps)' : this.quality_profile.video_streaming_quality;
+                    }
+                    // 追いかけ再生では、設定がオンであればデフォルト画質によらずオリジナル画質で再生を開始する
+                    // プレイヤーの再起動時 (options.default_quality 指定時) は、再生中の画質をそのまま引き継ぐ
+                    if (options.default_quality === null &&
+                        recorded_video.status === 'Recording' &&
+                        is_original_quality_available === true &&
+                        this.quality_profile.video_chase_playback_original_quality === true) {
+                        default_quality = 'Original (MPEG-2)';
                     }
                     if (options.default_quality !== null) {
                         // PlayerController.init() のオプションでデフォルト画質が指定されている場合は

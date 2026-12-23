@@ -160,6 +160,16 @@
                 </v-switch>
             </div>
             <div class="settings__item settings__item--switch">
+                <label class="settings__item-heading" for="video_chase_playback_original_quality">追いかけ再生では画質を自動でオリジナル画質にする</label>
+                <label class="settings__item-label" for="video_chase_playback_original_quality">
+                    録画中の番組を開いたとき、デフォルト画質の設定によらず Original (MPEG-2) で再生を開始します。デフォルトはオンです。<br>
+                    オリジナル画質に対応していない録画では、通常のデフォルト画質で再生されます。<br>
+                </label>
+                <v-switch class="settings__item-switch" color="primary" id="video_chase_playback_original_quality" hide-details
+                    v-model="settingsStore.settings.video_chase_playback_original_quality">
+                </v-switch>
+            </div>
+            <div class="settings__item settings__item--switch">
                 <label class="settings__item-heading" for="video_show_partially_recorded_label">録画番組一覧に「一部のみ録画」を表示する</label>
                 <label class="settings__item-label" for="video_show_partially_recorded_label">
                     チューナー不足などで番組の一部だけが録画されたとき、録画番組一覧に「⚠️ 一部のみ録画」と表示します。デフォルトはオフです。<br>
