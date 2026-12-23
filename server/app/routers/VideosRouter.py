@@ -7,7 +7,7 @@ import pathlib
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import parsedate
 from typing import Annotated, Any, Literal, cast
 
@@ -1228,23 +1228,46 @@ async def VideoDownloadAPI(
 )
 async def VideoJikkyoCommentsAPI(
     recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
+    since: Annotated[float | None, Query(
+        description='録画開始時刻からこの秒数以降のコメントだけを取得する（追いかけ再生での差分取得用）。',
+        ge=0,
+    )] = None,
 ):
     """
     指定された録画番組の放送中に投稿されたニコニコ実況の過去ログコメントを取得する。<br>
     ニコニコ実況 過去ログ API をラップし、DPlayer が受け付けるコメント形式に変換して返す。
     """
 
+    # 録画中は、現在の保存済み末尾までコメントを取得できるよう録画進捗を先に反映する
+    if recorded_program.recorded_video.status == 'Recording':
+        if await RecordedScanTask().refreshRecordingProgress(recorded_program) is True:
+            await recorded_program.recorded_video.refresh_from_db()
+
     # チャンネル情報と録画開始時刻/録画終了時刻の情報がある場合のみ
     if ((recorded_program.channel is not None) and
         (recorded_program.recorded_video.recording_start_time is not None) and
         (recorded_program.recorded_video.recording_end_time is not None)):
 
+        recording_start_time = recorded_program.recorded_video.recording_start_time
+        recording_end_time = recorded_program.recorded_video.recording_end_time
+
+        # 差分取得の場合は、指定された秒数以降のコメントだけを過去ログ API から取得する
+        ## コメントの時刻は録画開始時刻からの相対秒数へ戻して返す
+        fetch_start_time = recording_start_time
+        if since is not None:
+            fetch_start_time = recording_start_time + timedelta(seconds=since)
+
         # ニコニコ実況 過去ログ API から一致する過去ログコメントを取得して返す
         jikkyo_client = JikkyoClient(recorded_program.channel.network_id, recorded_program.channel.service_id)
         jikkyo_comments = await jikkyo_client.fetchJikkyoComments(
-            recorded_program.recorded_video.recording_start_time,
-            recorded_program.recorded_video.recording_end_time,
+            fetch_start_time,
+            recording_end_time,
         )
+        if since is not None:
+            for comment in jikkyo_comments.comments:
+                comment.time += since
+        # 取得済み範囲の終端 (録画開始時刻からの相対秒数) を返し、次回の差分取得の開始位置に使えるようにする
+        jikkyo_comments.fetched_until_time = (recording_end_time - recording_start_time).total_seconds()
 
         if recorded_program.recorded_video.container_format != 'MPEG-TS' and jikkyo_comments.comments:
             # PSI/SI の書庫があればそこから動画のカット編集情報を抽出して過去ログコメントのタイミングを調節する

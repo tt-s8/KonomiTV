@@ -205,8 +205,11 @@ export default defineComponent({
     async created() {
         // PlayerController 側からCommentReceived イベントで過去ログコメントを受け取り、コメント数を算出する
         this.playerStore.event_emitter.on('CommentReceived', (event) => {
-            if (event.is_initial_comments === true) {  // 録画では初期コメントしか発生しない
+            if (event.is_initial_comments === true) {
                 this.comment_count = event.comments.length;
+            } else {
+                // 追いかけ再生で差分取得したコメントの分を加算する
+                this.comment_count = (this.comment_count ?? 0) + event.comments.length;
             }
         });
 

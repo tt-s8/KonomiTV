@@ -328,6 +328,11 @@ export default defineComponent({
                     this.scrollCommentList(false);  // スムーズスクロールは遅いので行わない
                 }
 
+            // ビデオ視聴で追いかけ再生の差分コメントを受信したとき
+            // コメントリストの末尾へ追加するだけで、スクロールや件数制限は行わない
+            } else if (this.playback_mode === 'Video') {
+                this.comment_list.push(...event.comments);
+
             // 通常のコメントを受信したとき
             } else {
 

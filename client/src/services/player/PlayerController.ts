@@ -94,6 +94,9 @@ class PlayerController {
     // ビデオ視聴: ビデオストリームのアクティブ状態を維持するために Keep-Alive API にリクエストを送るインターバルのキャンセルする関数
     private video_keep_alive_interval_timer_cancel: (() => void) | null = null;
 
+    // ビデオ視聴: 追いかけ再生中に過去ログコメントを差分取得するインターバルのキャンセルする関数
+    private chase_comment_interval_timer_cancel: (() => void) | null = null;
+
     // ビデオ視聴: 通信失敗時の保存版への切り替えが重複して走っているか
     private is_offline_fallback_in_progress = false;
 
@@ -656,6 +659,7 @@ class PlayerController {
                                 is_success: true,
                                 comments: [],
                                 detail: '保存時点の過去ログコメントはありません。',
+                                fetched_until_time: null,
                             };
                             try {
                                 const response = await fetch(OfflineVideos.getAssetURL(player_store.offline_video, 'jikkyo.json'));
@@ -682,6 +686,63 @@ class PlayerController {
                         } else {
                             jikkyo_comments = await Videos.fetchVideoJikkyoComments(player_store.recorded_program.id);
                         }
+                        // 追いかけ再生中は、録画が進むにつれて増えるコメントを定期的に差分取得して追加する
+                        // 開いた時点までのコメントしか取得していないと、その先の再生でコメントが表示されなくなる
+                        const start_chase_comment_fetch = (initial_fetched_until_time: number, initial_comment_count: number) => {
+                            const recording_start_time = player_store.recorded_program.recorded_video.recording_start_time!;
+                            const video_id = player_store.recorded_program.id;
+                            let fetched_until_time = initial_fetched_until_time;
+                            let next_comment_id = initial_comment_count;
+                            this.chase_comment_interval_timer_cancel = Utils.setIntervalInWorker(async () => {
+                                if (this.destroyed === true || this.player === null ||
+                                    player_store.recorded_program.id !== video_id) {
+                                    return;
+                                }
+                                const additional_comments = await Videos.fetchVideoJikkyoComments(
+                                    video_id, fetched_until_time, false);
+                                // 取得中にプレイヤーが破棄されていないか確認する
+                                // (this.destroyed は初期化直後の値で型が絞り込まれてしまうため、関数経由で参照する)
+                                const is_destroyed = (): boolean => this.destroyed;
+                                if (is_destroyed() === true || this.player === null ||
+                                    player_store.recorded_program.id !== video_id) {
+                                    return;
+                                }
+                                if (additional_comments.is_success === true &&
+                                    additional_comments.fetched_until_time !== null) {
+                                    // 取得済み範囲と重なるコメントを除き、新しいコメントだけを追加する
+                                    const new_comments = additional_comments.comments.filter(
+                                        (comment) => comment.time > fetched_until_time);
+                                    fetched_until_time = additional_comments.fetched_until_time;
+                                    if (new_comments.length > 0) {
+                                        // DPlayer のコメント配列は時刻順であることが前提のため、末尾へ追加する
+                                        this.player.danmaku!.dan.push(...new_comments);
+                                        player_store.event_emitter.emit('CommentReceived', {
+                                            is_initial_comments: false,
+                                            comments: new_comments.map((comment) => ({
+                                                id: next_comment_id++,
+                                                text: comment.text,
+                                                time: Utils.apply28HourClock(dayjs(recording_start_time).add(comment.time, 'seconds').format('MM/DD HH:mm:ss')),
+                                                playback_position: comment.time,
+                                                user_id: comment.author,
+                                                premium: null,
+                                                my_post: false,
+                                            })),
+                                        });
+                                        console.log(`\u001b[31m[PlayerController] Appended ${new_comments.length} jikkyo comments. ` +
+                                            `[fetched_until: ${fetched_until_time.toFixed(1)}s]`);
+                                    }
+                                }
+                                // 録画が完了していたら、最後の差分取得をもって定期取得を終了する
+                                const latest_recorded_program = await Videos.fetchVideo(video_id);
+                                if (latest_recorded_program !== null &&
+                                    latest_recorded_program.recorded_video.status !== 'Recording' &&
+                                    this.chase_comment_interval_timer_cancel !== null) {
+                                    this.chase_comment_interval_timer_cancel();
+                                    this.chase_comment_interval_timer_cancel = null;
+                                }
+                            }, 30 * 1000);
+                        };
+
                         if (jikkyo_comments.is_success === false) {
                             // 取得に失敗した場合はコメントリストにエラーメッセージを表示する
                             // ただし「この録画番組の過去ログコメントは存在しないか、現在取得中です。」の場合はエラー扱いしない
@@ -690,6 +751,12 @@ class PlayerController {
                                 options.error(jikkyo_comments.detail);
                             } else {
                                 options.success([]);
+                                // 開いた時点でコメントがまだなくても、録画中は後から増えるコメントを差分取得する
+                                if (player_store.recorded_program.recorded_video.status === 'Recording' &&
+                                    player_store.is_offline_playback === false &&
+                                    jikkyo_comments.fetched_until_time !== null) {
+                                    start_chase_comment_fetch(jikkyo_comments.fetched_until_time, 0);
+                                }
                             }
                         } else {
                             // 過去ログコメントを取得できているということは、recording_start_time は null ではないはず
@@ -710,6 +777,12 @@ class PlayerController {
                                 })),
                             });
                             options.success(jikkyo_comments.comments);
+
+                            if (player_store.recorded_program.recorded_video.status === 'Recording' &&
+                                player_store.is_offline_playback === false &&
+                                jikkyo_comments.fetched_until_time !== null) {
+                                start_chase_comment_fetch(jikkyo_comments.fetched_until_time, count);
+                            }
                         }
                         // コメント表示をシーク状態に同期する
                         // ここでシークしておかないと、DPlayer の初期化直後にシークした際にシーク位置より前のコメントが一斉に描画されてしまう
@@ -1097,6 +1170,11 @@ class PlayerController {
             // 指定されている場合はプレイヤー再起動前の再生速度を復元する
             if (options.playback_rate !== null) {
                 this.player.speed(options.playback_rate);
+            } else if (player_store.recorded_program.recorded_video.status === 'Recording') {
+                // 追いかけ再生は1倍速で再生を開始する
+                // DPlayer が前回の再生速度 (2倍速など) を表示へ復元していても、実際の再生は1倍速になるため、
+                // 設定の表示と実際の再生速度が乖離しないよう表示も1倍速へ揃える
+                this.player.speed(1);
             }
         }
 
@@ -2614,6 +2692,10 @@ class PlayerController {
         if (this.video_keep_alive_interval_timer_cancel !== null) {
             this.video_keep_alive_interval_timer_cancel();
             this.video_keep_alive_interval_timer_cancel = null;
+        }
+        if (this.chase_comment_interval_timer_cancel !== null) {
+            this.chase_comment_interval_timer_cancel();
+            this.chase_comment_interval_timer_cancel = null;
         }
         window.clearTimeout(this.watched_history_threshold_timer_id);
         window.clearTimeout(this.player_control_ui_hide_timer_id);

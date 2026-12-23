@@ -210,6 +210,7 @@ export interface IJikkyoComments {
     is_success: boolean;
     comments: IJikkyoComment[];
     detail: string;
+    fetched_until_time: number | null;
 }
 
 
@@ -348,18 +349,23 @@ class Videos {
      * @param video_id 録画番組の ID
      * @returns 過去ログコメントのリスト
      */
-    static async fetchVideoJikkyoComments(video_id: number): Promise<IJikkyoComments> {
+    static async fetchVideoJikkyoComments(video_id: number, since: number | null = null, show_error: boolean = true): Promise<IJikkyoComments> {
 
         // API リクエストを実行
-        const response = await APIClient.get<IJikkyoComments>(`/videos/${video_id}/jikkyo`);
+        // since が指定されている場合は、録画開始時刻からその秒数以降のコメントだけを差分取得する
+        const query = since !== null ? `?since=${since}` : '';
+        const response = await APIClient.get<IJikkyoComments>(`/videos/${video_id}/jikkyo${query}`);
 
         // エラー処理
         if (response.type === 'error') {
-            APIClient.showGenericError(response, '過去ログコメントを取得できませんでした。');
+            if (show_error === true) {
+                APIClient.showGenericError(response, '過去ログコメントを取得できませんでした。');
+            }
             return {
                 is_success: false,
                 comments: [],
                 detail: '過去ログコメントを取得できませんでした。',
+                fetched_until_time: null,
             };
         }
 
