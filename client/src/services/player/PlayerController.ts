@@ -1763,14 +1763,27 @@ class PlayerController {
                 }
                 // チャプターマーカーも既知の録画時間のスケールへ揃える
                 // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
-                // DPlayer のマーカーを既知の録画時間のスケールへ揃える
-                const highlight_elements = this.player.container.querySelectorAll('.dplayer-highlight');
-                highlight_elements.forEach((element, index) => {
-                    const time = this.chapter_boundaries[index];
-                    if (time !== undefined) {
-                        (element as HTMLElement).style.left = `${Math.min(time / duration, 1) * 100}%`;
+                // DPlayer は duration=Infinity のオリジナル再生ではマーカーを生成しないため自前で描く
+                const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
+                if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
+                    let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
+                    if (marker_elements.length !== this.chapter_boundaries.length) {
+                        marker_elements.forEach((element) => element.remove());
+                        for (const time of this.chapter_boundaries) {
+                            const marker = document.createElement('div');
+                            marker.classList.add('konomitv-chapter-marker');
+                            marker.style.cssText = 'position:absolute;top:50%;width:6px;height:6px;border-radius:50%;' +
+                                'background-color:#fff;transform:translate(-50%,-50%);z-index:20;pointer-events:none;';
+                            marker.dataset.time = String(time);
+                            bar_wrap_element.appendChild(marker);
+                        }
+                        marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
                     }
-                });
+                    marker_elements.forEach((element) => {
+                        const time = Number((element as HTMLElement).dataset.time);
+                        (element as HTMLElement).style.left = `${Math.min(time / duration, 1) * 100}%`;
+                    });
+                }
                 if (this.player.video.buffered.length > 0) {
                     const buffered_end = this.player.video.buffered.end(this.player.video.buffered.length - 1);
                     const loaded_ratio = Math.min(buffered_end / duration, 1);
