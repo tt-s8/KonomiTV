@@ -157,6 +157,13 @@ class PlayerController {
         }
         const url = new URL(window.location.href);
         url.searchParams.set('original_start', String(Math.floor(target)));
+        this.player.video.addEventListener('canplay', () => {
+            if (this.player === null || this.destroyed === true) return;
+            const playback_rate = this.player.user.get('speed');
+            if (playback_rate > 0) {
+                this.player.speed(playback_rate);
+            }
+        }, {once: true});
         this.player.switchVideo({
             url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
             type: this.player.type,
@@ -1298,6 +1305,7 @@ class PlayerController {
                 // 先に旧バックエンドを解放し、新しい URL を保持した状態で次のバックエンドを初期化する
                 dplayer_instance.destroyMediaBackend();
                 originalSwitchVideo(...args);
+                this.setupOriginalMpegtsSubtitleHandler();
             };
             const originalSwitchQuality = dplayer_instance.switchQuality.bind(dplayer_instance);
             dplayer_instance.switchQuality = (index: number): void => {
@@ -1706,6 +1714,23 @@ class PlayerController {
     }
 
 
+    // オリジナル TS の private PES に含まれる ARIB 字幕を、現在の MPEG-TS 再生へ接続する
+    private setupOriginalMpegtsSubtitleHandler(): void {
+        if (this.playback_mode !== 'Video' || this.player === null || this.player.type !== 'mpegts') return;
+        const player = this.player;
+        const mpegts_player = player.plugins.mpegts;
+        if (mpegts_player === undefined) return;
+
+        mpegts_player.on(mpegts.Events.PES_PRIVATE_DATA_ARRIVED, (data) => {
+            if (this.player !== player || player.plugins.mpegts !== mpegts_player ||
+                data.stream_id !== 0xBD || data.data[0] !== 0x80 || data.pts === undefined) {
+                return;
+            }
+            player.plugins.aribb24Caption?.pushData(data.pid, data.data, data.pts / 1000);
+        });
+    }
+
+
     /**
      * DPlayer に動画再生系のイベントハンドラーを登録する
      * 特にライブ視聴ではここで適切に再生状態の管理 (再生可能かどうか、エラーが発生していないかなど) を行う必要がある
@@ -2008,6 +2033,7 @@ class PlayerController {
         // mpegts.js などの DPlayer のプラグインは画質切り替え時に一旦破棄されるため、再度イベントハンドラーを登録する必要がある
         const on_init_or_quality_change = async () => {
             assert(this.player !== null);
+            this.setupOriginalMpegtsSubtitleHandler();
 
             // ローディング中の背景写真をランダムに変更
             player_store.background_url = PlayerUtils.generatePlayerBackgroundURL();
