@@ -1748,6 +1748,7 @@ class PlayerController {
                 }
                 // チャプターマーカーも既知の録画時間のスケールへ揃える
                 // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
+                this.player.container.querySelectorAll('.dplayer-highlight').forEach((element) => element.remove());
                 const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
                 if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
                     let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
@@ -1846,12 +1847,21 @@ class PlayerController {
                 bar_wrap.addEventListener('pointerdown', (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    seek_from_client_x((event as PointerEvent).clientX);
-                    const on_pointermove = (move_event: PointerEvent) => seek_from_client_x(move_event.clientX);
+                    let last_client_x = (event as PointerEvent).clientX;
+                    const preview_from_client_x = (client_x: number) => {
+                        last_client_x = client_x;
+                        const rect = bar_wrap.getBoundingClientRect();
+                        if (rect.width <= 0 || this.player === null) return;
+                        const ratio = Math.min(Math.max((client_x - rect.left) / rect.width, 0), 1);
+                        this.player.bar.set('played', ratio, 'width');
+                    };
+                    preview_from_client_x(last_client_x);
+                    const on_pointermove = (move_event: PointerEvent) => preview_from_client_x(move_event.clientX);
                     const on_pointerup = () => {
                         window.removeEventListener('pointermove', on_pointermove);
                         window.removeEventListener('pointerup', on_pointerup);
                         window.removeEventListener('pointercancel', on_pointerup);
+                        seek_from_client_x(last_client_x);
                     };
                     window.addEventListener('pointermove', on_pointermove);
                     window.addEventListener('pointerup', on_pointerup);
