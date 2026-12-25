@@ -1710,10 +1710,13 @@ class PlayerController {
                 if (this.player === null) return;
                 const duration = known_duration();
                 if (duration <= 0) return;
+                // 同じ値を再代入すると MutationObserver が無限ループして固まるため、変わるときだけ書く
                 const dtime = this.player.container.querySelector('.dplayer-dtime');
-                if (dtime !== null) dtime.textContent = format_time(duration);
+                if (dtime !== null && dtime.textContent !== format_time(duration)) dtime.textContent = format_time(duration);
                 const ptime = this.player.container.querySelector('.dplayer-ptime');
-                if (ptime !== null) ptime.textContent = format_time(this.player.video.currentTime);
+                if (ptime !== null && ptime.textContent !== format_time(this.player.video.currentTime)) {
+                    ptime.textContent = format_time(this.player.video.currentTime);
+                }
                 const played_ratio = Math.min(this.player.video.currentTime / duration, 1);
                 const played_element = this.player.container.querySelector('.dplayer-played') as HTMLElement | null;
                 if (played_element === null || Math.abs(parseFloat(played_element.style.width) / 100 - played_ratio) > 0.001) {
