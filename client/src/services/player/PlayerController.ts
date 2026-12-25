@@ -1924,6 +1924,16 @@ class PlayerController {
                 const dtime = this.player.container.querySelector('.dplayer-dtime');
                 if (dtime !== null && dtime.textContent !== format_time(duration)) dtime.textContent = format_time(duration);
                 const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                const dan = this.player.danmaku?.dan;
+                if (dan !== undefined && dan.length > 0) {
+                    const applied = (this.player as any).__comment_offset_applied ?? 0;
+                    if (applied !== original_start) {
+                        for (const comment of dan) {
+                            comment.time -= (original_start - applied);
+                        }
+                        (this.player as any).__comment_offset_applied = original_start;
+                    }
+                }
                 const display_current = original_start + this.player.video.currentTime;
                 const ptime = this.player.container.querySelector('.dplayer-ptime');
                 if (ptime !== null && ptime.textContent !== format_time(display_current)) {
