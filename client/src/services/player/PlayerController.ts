@@ -155,16 +155,13 @@ class PlayerController {
             this.player.play();
             return;
         }
-        const recorded_video = usePlayerStore().recorded_program.recorded_video;
-        const start_byte = recorded_video.duration > 0
-            ? Math.floor(recorded_video.file_size * target / recorded_video.duration) : 0;
         const url = new URL(window.location.href);
         url.searchParams.set('original_start', String(Math.floor(target)));
-        window.history.replaceState(null, '', url.toString());
         this.player.switchVideo({
             url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
             type: this.player.type,
         });
+        window.history.replaceState(null, '', url.toString());
         this.player.play();
     }
 
@@ -1295,6 +1292,13 @@ class PlayerController {
 
             // DPlayer の画質切り替え時にも現在の再生位置から HLS セグメントをロードさせるためのモンキーパッチを適用
             const dplayer_instance = this.player;
+            const originalSwitchVideo = dplayer_instance.switchVideo.bind(dplayer_instance);
+            dplayer_instance.switchVideo = (...args: Parameters<typeof dplayer_instance.switchVideo>): void => {
+                // DPlayer は新しい URL を設定してから旧バックエンドを破棄するため、mpegts.js の破棄処理で URL が消える
+                // 先に旧バックエンドを解放し、新しい URL を保持した状態で次のバックエンドを初期化する
+                dplayer_instance.destroyMediaBackend();
+                originalSwitchVideo(...args);
+            };
             const originalSwitchQuality = dplayer_instance.switchQuality.bind(dplayer_instance);
             dplayer_instance.switchQuality = (index: number): void => {
                 const target_quality = dplayer_instance.options.video.quality?.[index];
@@ -1932,26 +1936,7 @@ class PlayerController {
                         if (rect.width <= 0) return;
                         const ratio = Math.min(Math.max((last_client_x - rect.left) / rect.width, 0), 1);
                         const target = ratio * known_duration();
-                        const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
-                        const seekable_end = this.player.video.seekable.length > 0
-                            ? original_start + this.player.video.seekable.end(0) : original_start;
-                        if (target >= original_start && target <= seekable_end) {
-                            this.player.video.currentTime = target - original_start;
-                            this.player.play();
-                            update_duration_display();
-                        } else if (this.player !== null) {
-                            const recorded_video = usePlayerStore().recorded_program.recorded_video;
-                            const start_byte = recorded_video.duration > 0
-                                ? Math.floor(recorded_video.file_size * target / recorded_video.duration) : 0;
-                            const url = new URL(window.location.href);
-                            url.searchParams.set('original_start', String(Math.floor(target)));
-                            window.history.replaceState(null, '', url.toString());
-                            this.player.switchVideo({
-                                url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
-                                type: this.player.type,
-                            });
-                            this.player.play();
-                        }
+                        this.seekToAbsolute(target);
                     };
                     window.addEventListener('pointermove', on_move);
                     window.addEventListener('pointerup', on_up);
