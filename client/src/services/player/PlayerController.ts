@@ -2145,7 +2145,7 @@ class PlayerController {
                             is_error_message: false,
                         });
                     });
-                } else if (this.player.type !== 'mpeg2toh264') {
+                } else if (this.player.type === 'hls') {
                     // 実はなぜか hls.js を使わずとも Safari では普通に Native HLS 再生できてしまうようなので、警告を出しつつ何もしない
                     // DPlayer 側の機能により、Native HLS 再生であっても字幕は表示される
                     console.warn('\u001b[31m[PlayerController] hls.js plugin not found. (Native HLS playback may be supported on Safari.)');
