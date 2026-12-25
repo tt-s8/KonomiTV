@@ -1808,6 +1808,41 @@ class PlayerController {
                 stall_recovery_count = 0;
             });
 
+            // シークバーのタップ/ドラッグ: DPlayer.seek() は video.duration (読み込み済み範囲) で
+            // 丸められてしまうため、既知の録画時間のスケールで currentTime を直接設定する
+            const bar_wrap = this.player.container.querySelector('.dplayer-bar-wrap');
+            if (bar_wrap !== null) {
+                bar_wrap.addEventListener('pointerdown', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    let last_client_x = (event as PointerEvent).clientX;
+                    const preview = (client_x: number) => {
+                        last_client_x = client_x;
+                        const rect = bar_wrap.getBoundingClientRect();
+                        if (rect.width <= 0 || this.player === null) return;
+                        const ratio = Math.min(Math.max((client_x - rect.left) / rect.width, 0), 1);
+                        this.player.bar.set('played', ratio, 'width');
+                    };
+                    preview(last_client_x);
+                    const on_move = (move_event: PointerEvent) => preview(move_event.clientX);
+                    const on_up = () => {
+                        window.removeEventListener('pointermove', on_move);
+                        window.removeEventListener('pointerup', on_up);
+                        window.removeEventListener('pointercancel', on_up);
+                        if (this.player === null) return;
+                        const rect = bar_wrap.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const ratio = Math.min(Math.max((last_client_x - rect.left) / rect.width, 0), 1);
+                        this.player.video.currentTime = ratio * known_duration();
+                        this.player.play();
+                        update_duration_display();
+                    };
+                    window.addEventListener('pointermove', on_move);
+                    window.addEventListener('pointerup', on_up);
+                    window.addEventListener('pointercancel', on_up);
+                }, true);
+            }
+
             // 追いかけ再生中は保存済み末尾が伸びていくため、定期的に最新の録画時間を取り直して表示へ反映する
             let tick_count = 0;
             this.original_duration_interval_timer_cancel = Utils.setIntervalInWorker(async () => {
