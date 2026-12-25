@@ -1673,6 +1673,7 @@ class PlayerController {
             const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
             const duration = player_store.recorded_program.recorded_video.duration;
             if (bar_wrap_element !== null && duration > 0) {
+                bar_wrap_element.querySelectorAll('.konomitv-chapter-marker').forEach((element) => element.remove());
                 for (const time of this.chapter_boundaries) {
                     const marker = document.createElement('div');
                     marker.classList.add('konomitv-chapter-marker');
@@ -1750,7 +1751,9 @@ class PlayerController {
                 const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
                 if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
                     let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
-                    if (marker_elements.length !== this.chapter_boundaries.length) {
+                    const existing_times = [...marker_elements].map((element) => Number((element as HTMLElement).dataset.time));
+                    if (existing_times.length !== this.chapter_boundaries.length ||
+                        existing_times.some((time, index) => time !== this.chapter_boundaries[index])) {
                         marker_elements.forEach((element) => element.remove());
                         for (const time of this.chapter_boundaries) {
                             const marker = document.createElement('div');
@@ -1840,6 +1843,20 @@ class PlayerController {
                     this.player.seek(ratio * known_duration());
                     update_duration_display();
                 };
+                bar_wrap.addEventListener('pointerdown', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    seek_from_client_x((event as PointerEvent).clientX);
+                    const on_pointermove = (move_event: PointerEvent) => seek_from_client_x(move_event.clientX);
+                    const on_pointerup = () => {
+                        window.removeEventListener('pointermove', on_pointermove);
+                        window.removeEventListener('pointerup', on_pointerup);
+                        window.removeEventListener('pointercancel', on_pointerup);
+                    };
+                    window.addEventListener('pointermove', on_pointermove);
+                    window.addEventListener('pointerup', on_pointerup);
+                    window.addEventListener('pointercancel', on_pointerup);
+                }, true);
                 bar_wrap.addEventListener('mousedown', (event) => {
                     event.preventDefault();
                     event.stopPropagation();
