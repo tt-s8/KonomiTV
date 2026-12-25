@@ -96,6 +96,9 @@ class PlayerController {
 
     // ビデオ視聴: 追いかけ再生中に過去ログコメントを差分取得するインターバルのキャンセルする関数
     private chase_comment_interval_timer_cancel: (() => void) | null = null;
+
+    // ビデオ視聴: オリジナル画質の再生時間表示を既知の録画時間へ揃えるインターバルをキャンセルする関数
+    private original_duration_interval_timer_cancel: (() => void) | null = null;
     private chase_comment_close_sessions: (() => void) | null = null;
 
     // ビデオ視聴: 通信失敗時の保存版への切り替えが重複して走っているか
@@ -1682,6 +1685,83 @@ class PlayerController {
             }, 5 * 1000);
         }
 
+        // ビデオ視聴 (オリジナル画質): mpegts.js / mpeg2toh264 は読み込み済み範囲までしか
+        // video.duration が伸びず、再生時間表示とシークバーが再生に伴って増え続けてしまう
+        // サーバー側で既知の録画時間 (追いかけ再生時は保存済み末尾 - 安全余裕) を正として表示を揃える
+        if (this.playback_mode === 'Video' && (this.player.type === 'mpegts' || this.player.type === 'mpeg2toh264')) {
+            const known_duration = (): number => {
+                const video = player_store.recorded_program.recorded_video;
+                return video.status === 'Recording' ? Math.max(video.duration - 12, 0) : video.duration;
+            };
+            const format_time = (seconds: number): string => {
+                const total = Math.max(Math.floor(seconds), 0);
+                const hours = Math.floor(total / 3600);
+                const minutes = Math.floor((total % 3600) / 60);
+                const secs = total % 60;
+                const mm = hours > 0 ? String(minutes).padStart(2, '0') : String(minutes).padStart(2, '0');
+                const ss = String(secs).padStart(2, '0');
+                return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+            };
+            const update_duration_display = () => {
+                if (this.player === null) return;
+                const duration = known_duration();
+                if (duration <= 0) return;
+                const dtime = this.player.container.querySelector('.dplayer-dtime');
+                if (dtime !== null) dtime.textContent = format_time(duration);
+                const ptime = this.player.container.querySelector('.dplayer-ptime');
+                if (ptime !== null) ptime.textContent = format_time(this.player.video.currentTime);
+                this.player.bar.set('played', Math.min(this.player.video.currentTime / duration, 1), 'width');
+                if (this.player.video.buffered.length > 0) {
+                    const buffered_end = this.player.video.buffered.end(this.player.video.buffered.length - 1);
+                    this.player.bar.set('loaded', Math.min(buffered_end / duration, 1), 'width');
+                }
+            };
+            update_duration_display();
+            this.player.on('loadedmetadata', update_duration_display);
+            this.player.on('durationchange', update_duration_display);
+
+            // シークバーのクリック/ドラッグも既知の録画時間のスケールでシークする
+            // DPlayer 標準の処理は video.duration (読み込み済み範囲) のスケールでシークしてしまうため横取りする
+            const bar_wrap = this.player.container.querySelector('.dplayer-bar-wrap');
+            if (bar_wrap !== null) {
+                const seek_from_event = (event: MouseEvent) => {
+                    if (this.player === null) return;
+                    const rect = bar_wrap.getBoundingClientRect();
+                    if (rect.width <= 0) return;
+                    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+                    this.player.seek(ratio * known_duration());
+                    update_duration_display();
+                };
+                bar_wrap.addEventListener('mousedown', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    seek_from_event(event as MouseEvent);
+                    const on_mousemove = (move_event: MouseEvent) => seek_from_event(move_event);
+                    const on_mouseup = () => {
+                        window.removeEventListener('mousemove', on_mousemove);
+                        window.removeEventListener('mouseup', on_mouseup);
+                    };
+                    window.addEventListener('mousemove', on_mousemove);
+                    window.addEventListener('mouseup', on_mouseup);
+                }, true);
+            }
+
+            // 追いかけ再生中は保存済み末尾が伸びていくため、定期的に最新の録画時間を取り直して表示へ反映する
+            let tick_count = 0;
+            this.original_duration_interval_timer_cancel = Utils.setIntervalInWorker(async () => {
+                if (this.player === null || this.destroyed === true) return;
+                tick_count++;
+                if (player_store.recorded_program.recorded_video.status === 'Recording' && tick_count % 30 === 0) {
+                    const video_id = player_store.recorded_program.id;
+                    const latest = await Videos.fetchVideo(video_id);
+                    if (latest !== null && this.destroyed === false && player_store.recorded_program.id === video_id) {
+                        player_store.recorded_program = latest;
+                    }
+                }
+                update_duration_display();
+            }, 500);
+        }
+
         // 再生/停止されたときのイベント
         // デバイスの通知バーからの制御など、ブラウザの画面以外から動画の再生/停止が行われる事もあるため必要
         const on_play_or_pause = () => {
@@ -2848,6 +2928,10 @@ class PlayerController {
         if (this.chase_comment_interval_timer_cancel !== null) {
             this.chase_comment_interval_timer_cancel();
             this.chase_comment_interval_timer_cancel = null;
+        }
+        if (this.original_duration_interval_timer_cancel !== null) {
+            this.original_duration_interval_timer_cancel();
+            this.original_duration_interval_timer_cancel = null;
         }
         if (this.chase_comment_close_sessions !== null) {
             this.chase_comment_close_sessions();
