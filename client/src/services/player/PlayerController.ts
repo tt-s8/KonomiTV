@@ -1009,6 +1009,13 @@ class PlayerController {
                 },
                 // mpegts.js
                 mpegts: {
+                    // VOD シークに必要な全体の長さとファイルサイズを mpegts.js へ渡す
+                    // これがないと読み込み済み範囲までしかシークできない
+                    mediaDataSource: this.playback_mode === 'Video' ? {
+                        type: 'mpegts',
+                        duration: player_store.recorded_program.recorded_video.duration * 1000,
+                        filesize: player_store.recorded_program.recorded_video.file_size,
+                    } : undefined,
                     config: {
                         // Web Worker を有効にする
                         enableWorker: true,
@@ -1700,7 +1707,7 @@ class PlayerController {
             const style = document.createElement('style');
             style.classList.add('konomitv-marker-style');
             style.textContent = '.dplayer-highlight { width: 8px !important; height: 8px !important; ' +
-                'border-radius: 50% !important; top: 50% !important; transform: translate(-50%, -50%) !important; }';
+                'border-radius: 50% !important; top: 50% !important; transform: translate(-50%, -50%) !important; z-index: 20 !important; display: block !important; }';
             this.player.container.appendChild(style);
         }
 
