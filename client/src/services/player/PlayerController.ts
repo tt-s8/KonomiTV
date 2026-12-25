@@ -223,7 +223,7 @@ class PlayerController {
                 overlay.width = video.videoWidth;
                 overlay.height = video.videoHeight;
                 overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;' +
-                    'object-fit:contain;z-index:1;pointer-events:none;';
+                    'object-fit:contain;pointer-events:none;';
 
                 const context = overlay.getContext('2d');
                 if (context !== null) {
