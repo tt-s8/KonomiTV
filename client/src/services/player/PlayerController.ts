@@ -1806,6 +1806,28 @@ class PlayerController {
                 this.original_duration_observer = observer;
             }
 
+            // チャプタージャンプ等のシーク後にバッファ待ちで止まったままになる場合の復旧
+            // mpegts.js のシークはバイト位置推定のため、着地点次第で再生が再開しないことがある
+            let stall_recovery_count = 0;
+            this.player.on('waiting', () => {
+                if (this.player === null) return;
+                const waiting_position = this.player.video.currentTime;
+                window.setTimeout(() => {
+                    if (this.player === null || this.destroyed === true) return;
+                    const video = this.player.video;
+                    if (video.paused === false && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+                        Math.abs(video.currentTime - waiting_position) < 0.5 && stall_recovery_count < 5) {
+                        stall_recovery_count++;
+                        console.log(`[PlayerController] Recovering stalled playback at ${video.currentTime} seconds.`);
+                        this.player.seek(video.currentTime + 1);
+                        this.player.play();
+                    }
+                }, 4000);
+            });
+            this.player.on('playing', () => {
+                stall_recovery_count = 0;
+            });
+
             // シークバーのクリック/ドラッグも既知の録画時間のスケールでシークする
             // DPlayer 標準の処理は video.duration (読み込み済み範囲) のスケールでシークしてしまうため横取りする
             const bar_wrap = this.player.container.querySelector('.dplayer-bar-wrap');
