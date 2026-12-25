@@ -56,6 +56,7 @@ export default class OfflineVideos {
         '480p': '480p',
         '360p': '360p',
         '240p': '240p',
+        'original': 'Original (HEVC)',
     };
 
     /** 保存画質セレクタの基底値 (HEVC / 24fps 等の接尾辞は含まない) */
@@ -227,11 +228,13 @@ export default class OfflineVideos {
             }
 
             // 進捗バーは目標ビットレート基準、空き容量判定は上限ビットレート基準で見積もる
-            const estimatedSizeBytes = OfflineVideos.estimateJobSizeBytes(programSnapshot.recorded_video.duration, quality);
+            const estimatedSizeBytes = OfflineVideos.estimateJobSizeBytes(
+                programSnapshot.recorded_video.duration, quality, programSnapshot.recorded_video.file_size);
             if (estimatedSizeBytes === null) {
                 throw new Error(`オフライン保存に対応していない画質です。(${quality})`);
             }
-            const requiredStorageBytes = OfflineVideos.estimateRequiredStorageBytes(programSnapshot.recorded_video.duration, quality);
+            const requiredStorageBytes = OfflineVideos.estimateRequiredStorageBytes(
+                programSnapshot.recorded_video.duration, quality, programSnapshot.recorded_video.file_size);
             if (requiredStorageBytes === null) {
                 throw new Error(`オフライン保存に対応していない画質です。(${quality})`);
             }
@@ -671,6 +674,8 @@ export default class OfflineVideos {
         is24fpsMode: boolean;
     }): string {
 
+        // オリジナル画質は再エンコードなし保存のため、付加オプションを付けない
+        if (baseQuality === 'original') return 'original';
         let apiQuality = baseQuality;
         if (options.isDataSaverMode === true && options.isHEVCSupported === true) {
             apiQuality += '-hevc';
@@ -690,7 +695,10 @@ export default class OfflineVideos {
      * @param apiQuality API 画質
      * @returns 見積もりバイト数。未対応画質なら null
      */
-    static estimateJobSizeBytes(durationSeconds: number, apiQuality: string): number | null {
+    static estimateJobSizeBytes(durationSeconds: number, apiQuality: string, fileSizeBytes?: number): number | null {
+
+        // オリジナル画質は元ファイルそのままの容量になる
+        if (apiQuality === 'original') return fileSizeBytes ?? null;
 
         const effectiveBitrates = OfflineVideos.getEffectiveStreamBitrates(apiQuality);
         if (effectiveBitrates.total_bitrate_kbps === 0) return null;
@@ -705,7 +713,11 @@ export default class OfflineVideos {
      * @param apiQuality API 画質
      * @returns 見積もりバイト数。未対応画質なら null
      */
-    static estimateRequiredStorageBytes(durationSeconds: number, apiQuality: string): number | null {
+    static estimateRequiredStorageBytes(durationSeconds: number, apiQuality: string, fileSizeBytes?: number): number | null {
+
+        if (apiQuality === 'original') {
+            return fileSizeBytes === undefined ? null : Math.ceil(fileSizeBytes * 1.05);
+        }
 
         const bitrates = OfflineVideos.getStreamQualityBitrates(apiQuality);
         if (bitrates.video_bitrate_max_kbps === 0) return null;
@@ -789,8 +801,14 @@ export default class OfflineVideos {
      * @param isHEVC 通信節約モード (HEVC) が有効か
      * @returns 720p (約 2.2GB / 平均4.9Mbps) などの文字列
      */
-    static formatQualitySelectLabel(baseQuality: string, durationSeconds: number, isHEVC: boolean): string {
+    static formatQualitySelectLabel(baseQuality: string, durationSeconds: number, isHEVC: boolean, fileSizeBytes?: number): string {
 
+        // オリジナル画質は元ファイル容量と平均ビットレートをそのまま表示する
+        if (baseQuality === 'original' && fileSizeBytes !== undefined) {
+            const sizeLabel = OfflineVideos.formatOfflineSize(fileSizeBytes, false);
+            const bitrateMbps = durationSeconds > 0 ? (fileSizeBytes * 8 / durationSeconds / 1000000).toFixed(1) : '0.0';
+            return `${OfflineVideos.QUALITY_LABELS['original']} (${sizeLabel} / 平均${bitrateMbps}Mbps・再エンコードなし)`;
+        }
         const apiQuality = isHEVC === true ? `${baseQuality}-hevc` : baseQuality;
         const qualityLabel = OfflineVideos.QUALITY_LABELS[baseQuality] ?? baseQuality;
         const sizeLabel = OfflineVideos.formatOfflineSize(

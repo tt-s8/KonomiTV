@@ -160,10 +160,20 @@ const selectDensity = computed(() => Utils.isSmartphoneHorizontal() ? 'compact' 
 /** 通信節約モードの状態に応じて、画質ごとの見積もり容量付き選択肢を組み立てる */
 const qualityItems = computed(() => {
     const isHEVC = isDataSaverMode.value === true && isHEVCSupported.value === true;
-    return OfflineVideos.BASE_QUALITY_VALUES.map(baseQuality => ({
+    const items = OfflineVideos.BASE_QUALITY_VALUES.map(baseQuality => ({
         title: OfflineVideos.formatQualitySelectLabel(baseQuality, props.program.recorded_video.duration, isHEVC),
-        value: baseQuality,
+        value: baseQuality as string,
     }));
+    // HEVC 録画は再エンコードなしのオリジナル画質でも保存できる
+    if (props.program.recorded_video.container_format === 'MPEG-TS' &&
+        props.program.recorded_video.video_codec === 'H.265') {
+        items.unshift({
+            title: OfflineVideos.formatQualitySelectLabel(
+                'original', props.program.recorded_video.duration, false, props.program.recorded_video.file_size),
+            value: 'original',
+        });
+    }
+    return items;
 });
 
 /** 現在の UI 設定から API 画質を組み立てる */

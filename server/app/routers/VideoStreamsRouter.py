@@ -20,6 +20,7 @@ from app.streams.StreamEncodingOptions import (
     StreamQualityWithOptions,
 )
 from app.streams.VideoStream import VideoStream
+from app.utils.TSKeyFrameSeeker import TSKeyFrameSeeker
 
 
 # ルーター
@@ -324,6 +325,18 @@ async def VideoHLSKeepAliveAPI(
     video_stream.keepAlive()
 
 
+async def ValidateQualityForOffline(quality: Annotated[str, Path(description='映像の品質。ex: 720p / original')]) -> StreamQualityWithOptions:
+    """ オフライン保存向けの品質バリデーション (original は再エンコードなし保存として許可する) """
+    stream_quality = SplitQualityAndEncodingOptions(quality)
+    if stream_quality is None:
+        logging.error(f'[VideoStreamsRouter][ValidateQualityForOffline] Specified quality was not found. [quality: {quality}]')
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail = 'Specified quality was not found',
+        )
+    return stream_quality
+
+
 @router.get(
     '/{video_id}/{quality}/offline-stream',
     summary = '録画番組オフライン保存ストリーム API',
@@ -340,8 +353,8 @@ async def VideoHLSKeepAliveAPI(
 )
 async def VideoOfflineStreamAPI(
     recorded_program: Annotated[RecordedProgram, Depends(ValidateVideoID)],
-    stream_quality: Annotated[StreamQualityWithOptions, Depends(ValidateQuality)],
-    quality: Annotated[str, Path(description='映像の品質。ex: 720p-hevc-10bit-24fps')],
+    stream_quality: Annotated[StreamQualityWithOptions, Depends(ValidateQualityForOffline)],
+    quality: Annotated[str, Path(description='映像の品質。ex: 720p-hevc-10bit-24fps / original')],
 ) -> StreamingResponse:
     """
     録画番組を指定画質で先頭から順にエンコードし、オフライン保存用の単一ストリームとして返す。<br>
@@ -354,6 +367,69 @@ async def VideoOfflineStreamAPI(
         raise HTTPException(
             status_code = status.HTTP_409_CONFLICT,
             detail = 'Recording video cannot be saved for offline playback',
+        )
+
+    # オリジナル画質は再エンコードせず、元ファイルをキーフレーム境界で分割してそのまま保存する
+    if stream_quality.quality == 'original':
+        recorded_video = recorded_program.recorded_video
+        if recorded_video.container_format != 'MPEG-TS' or recorded_video.video_codec != 'H.265':
+            raise HTTPException(
+                status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail = 'Original offline download is only available for HEVC recordings',
+            )
+        metadata = OfflineVideoStreamMetadata(
+            video_id = recorded_program.id,
+            file_hash = recorded_video.file_hash,
+            quality = quality,
+            duration_seconds = recorded_video.duration,
+        ).model_dump_json().encode('utf-8')
+
+        async def GenerateOriginalOfflineVideoStream():
+            from pathlib import Path as FilePath
+            file_path = FilePath(recorded_video.file_path)
+            # 約6秒ごとにキーフレーム境界を求め、HLS セグメントとして切り出す
+            def ComputeBoundaries() -> list[tuple[int, float]]:
+                stream_info = TSKeyFrameSeeker.findStreamInfo(file_path)
+                base_dts = TSKeyFrameSeeker.findBaseDTS(file_path, stream_info)
+                boundaries: list[tuple[int, float]] = [(0, 0.0)]
+                target = 6.0
+                while target < recorded_video.duration:
+                    position = TSKeyFrameSeeker.seek(
+                        file_path, stream_info, target, base_dts, round(6 * 90000),
+                    )
+                    offset = position.source_file_position
+                    seconds = (position.source_start_dts - base_dts) / 90000
+                    if offset > boundaries[-1][0] and seconds > boundaries[-1][1]:
+                        boundaries.append((offset, seconds))
+                    target += 6.0
+                return boundaries
+            boundaries = await asyncio.to_thread(ComputeBoundaries)
+            file_size = file_path.stat().st_size
+            yield b'KTVODLP\n'
+            yield struct.pack('>I', len(metadata))
+            yield metadata
+            sequence = 0
+            with file_path.open('rb') as file:
+                for index, (offset, seconds) in enumerate(boundaries):
+                    end_offset = boundaries[index + 1][0] if index + 1 < len(boundaries) else file_size
+                    end_seconds = boundaries[index + 1][1] if index + 1 < len(boundaries) else recorded_video.duration
+                    if end_offset <= offset:
+                        continue
+                    file.seek(offset)
+                    segment_data = await asyncio.to_thread(file.read, end_offset - offset)
+                    duration_milliseconds = max(1, round((end_seconds - seconds) * 1000))
+                    yield struct.pack('>III', sequence, duration_milliseconds, len(segment_data))
+                    yield segment_data
+                    sequence += 1
+            yield struct.pack('>II', 0xffffffff, sequence)
+
+        return StreamingResponse(
+            GenerateOriginalOfflineVideoStream(),
+            media_type = 'application/octet-stream',
+            headers = {
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+            },
         )
 
     # 待機中のリクエストは HTTP 応答を開始せず、クライアント側で Waiting と表示できる状態を維持する
