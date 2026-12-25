@@ -109,6 +109,18 @@ class CMSkipManager implements PlayerManager {
         console.log(`[CMSkipManager] Initialized. (${cm_sections.length} CM sections.)`);
     }
 
+    /**
+     * オリジナル再生の配信開始位置を取得する
+     * @returns 録画全体を基準とした配信開始位置 (秒)
+     */
+    private getOriginalStart(): number {
+        if (this.player.type !== 'mpegts' && this.player.type !== 'mpeg2toh264') {
+            return 0;
+        }
+        const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+        return Number.isFinite(original_start) ? original_start : 0;
+    }
+
 
     /**
      * 再生位置が変わったときに、CM 区間に入っていればスキップする
@@ -124,8 +136,11 @@ class CMSkipManager implements PlayerManager {
             return;
         }
 
-        const current_time = this.player.video.currentTime;
-        const duration = this.player.video.duration;
+        const original_start = this.getOriginalStart();
+        const current_time = original_start + this.player.video.currentTime;
+        const duration = Number.isFinite(this.player.video.duration)
+            ? original_start + this.player.video.duration
+            : this.player.video.duration;
 
         // 再生位置が CM 区間から出ていれば、その区間の無視を解除する
         this.updateIgnoredSections(current_time, false);
@@ -159,7 +174,7 @@ class CMSkipManager implements PlayerManager {
         if (this.destroyed || this.programmatic_seeking) {
             return;
         }
-        this.updateIgnoredSections(this.player.video.currentTime, true);
+        this.updateIgnoredSections(this.getOriginalStart() + this.player.video.currentTime, true);
     }
 
 
@@ -214,7 +229,9 @@ class CMSkipManager implements PlayerManager {
             clearTimeout(this.seek_guard_timer);
         }
         this.seek_guard_timer = setTimeout(() => this.endProgrammaticSeek(), 5000);
-        this.player.seek(seconds);
+        usePlayerStore().event_emitter.emit('SeekRequest', {
+            playback_position: seconds,
+        });
     }
 
 
