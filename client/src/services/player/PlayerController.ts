@@ -143,6 +143,9 @@ class PlayerController {
     // シークが完了するまで DPlayer の動画レイヤーの上に保持する
     private original_seek_frame_overlay: HTMLCanvasElement | null = null;
 
+    // オリジナル再生のシーク中にコントロール UI を表示し続ける
+    private is_original_seek_in_progress = false;
+
     // 連続したシークで古い動画要素のイベントが届いた場合に、最新の画面保持を維持する世代番号
     private original_seek_frame_generation = 0;
 
@@ -205,32 +208,45 @@ class PlayerController {
     private preserveOriginalFrameDuringSeek(): void {
         if (this.player === null || this.playback_mode !== 'Video') return;
 
+        const player_store = usePlayerStore();
+        this.is_original_seek_in_progress = true;
+        window.clearTimeout(this.player_control_ui_hide_timer_id);
+        player_store.is_control_display = true;
+        this.player.controller.show();
+
         const video = this.player.video;
         if (this.original_seek_frame_overlay === null) {
-            if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
-                video.videoWidth === 0 || video.videoHeight === 0) return;
+            if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+                video.videoWidth > 0 && video.videoHeight > 0) {
+                const overlay = document.createElement('canvas');
+                overlay.className = 'konomitv-original-seek-frame';
+                overlay.width = video.videoWidth;
+                overlay.height = video.videoHeight;
+                overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;' +
+                    'object-fit:contain;z-index:1;pointer-events:none;';
 
-            const overlay = document.createElement('canvas');
-            overlay.className = 'konomitv-original-seek-frame';
-            overlay.width = video.videoWidth;
-            overlay.height = video.videoHeight;
-            overlay.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;' +
-                'object-fit:contain;z-index:1;pointer-events:none;';
-
-            const context = overlay.getContext('2d');
-            if (context === null) return;
-            context.drawImage(video, 0, 0, overlay.width, overlay.height);
-            this.player.template.videoWrapAspect.appendChild(overlay);
-            this.original_seek_frame_overlay = overlay;
+                const context = overlay.getContext('2d');
+                if (context !== null) {
+                    context.drawImage(video, 0, 0, overlay.width, overlay.height);
+                    this.player.template.videoWrapAspect.appendChild(overlay);
+                    this.original_seek_frame_overlay = overlay;
+                }
+            }
         }
 
         const generation = ++this.original_seek_frame_generation;
+        let is_finished = false;
         const remove_overlay = () => {
-            if (generation !== this.original_seek_frame_generation) return;
+            if (is_finished || generation !== this.original_seek_frame_generation) return;
             requestAnimationFrame(() => {
-                if (generation !== this.original_seek_frame_generation) return;
+                if (is_finished || generation !== this.original_seek_frame_generation) return;
+                is_finished = true;
                 this.original_seek_frame_overlay?.remove();
                 this.original_seek_frame_overlay = null;
+                this.is_original_seek_in_progress = false;
+                if (this.player !== null && this.destroyed === false) {
+                    this.setControlDisplayTimer(null, false);
+                }
             });
         };
         video.addEventListener('seeked', remove_overlay, {once: true});
@@ -1379,6 +1395,11 @@ class PlayerController {
             };
             const originalSeek = dplayer_instance.seek.bind(dplayer_instance);
             dplayer_instance.seek = (time: number, hide_notice = false): void => {
+                const original_start = this.getOriginalPlaybackStart();
+                if (time < 0 && original_start > 0) {
+                    this.seekToAbsolute(Math.max(original_start + time, 0));
+                    return;
+                }
                 if ((dplayer_instance.type === 'mpegts' || dplayer_instance.type === 'mpeg2toh264') &&
                     Math.abs(dplayer_instance.video.currentTime - time) > 0.05) {
                     this.preserveOriginalFrameDuringSeek();
@@ -3179,6 +3200,13 @@ class PlayerController {
             // 万が一実行されたタイミングですでに DPlayer が破棄されていたら何もしない
             if (this.player === null) return;
 
+            // Original 再生のシーク中は、完了するまでコントロール UI を表示し続ける
+            if (this.is_original_seek_in_progress === true) {
+                this.player_control_ui_hide_timer_id =
+                    window.setTimeout(player_control_ui_hide_timer, timeout_seconds * 1000);
+                return;
+            }
+
             // コメント入力フォームが表示されているときは実行しない
             // タイマーを掛け直してから抜ける
             if (this.player.template.controller.classList.contains('dplayer-controller-comment')) {
@@ -3205,6 +3233,15 @@ class PlayerController {
 
         // 万が一実行されたタイミングですでに DPlayer が破棄されていたら何もしない
         if (this.player === null) return;
+
+        // シーク中の操作でタイマーが更新されても、コントロール UI を表示状態に保つ
+        if (this.is_original_seek_in_progress === true) {
+            player_store.is_control_display = true;
+            this.player.controller.show();
+            this.player_control_ui_hide_timer_id =
+                window.setTimeout(player_control_ui_hide_timer, timeout_seconds * 1000);
+            return;
+        }
 
         // タッチデバイスかつプレイヤー画面の中がタップされたとき
         if (Utils.isTouchDevice() === true && is_player_region_event === true) {
@@ -3274,6 +3311,7 @@ class PlayerController {
         this.original_seek_frame_generation++;
         this.original_seek_frame_overlay?.remove();
         this.original_seek_frame_overlay = null;
+        this.is_original_seek_in_progress = false;
 
         // 非同期の終了処理を待つ間に視聴画面の DOM が外れるため、先に字幕と文字スーパーの描画を止める
         // aribb24.js がサイズ 0 の Canvas に字幕を再描画すると例外になる
