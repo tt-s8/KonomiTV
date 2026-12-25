@@ -1295,16 +1295,29 @@ class PlayerController {
                 console.log(`\u001b[31m[PlayerController] Seeking to ${seek_seconds} seconds.`);
 
                 // 再生速度を設定の表示と実際の再生で一致させる
-                // 初期化直後に設定しても、mpeg2toh264 の読み込み完了時に実際の再生速度が1倍速へ戻ってしまうため、
+                // 初期化直後に設定しても、mpeg2toh264 / mpegts.js の読み込み完了時に実際の再生速度が1倍速へ戻ってしまうため、
                 // 再生位置の復元と同じタイミングで設定する
-                if (options.playback_rate !== null) {
-                    // プレイヤー再起動前の再生速度を復元する
-                    this.player.speed(options.playback_rate);
-                } else if (player_store.recorded_program.recorded_video.status === 'Recording') {
-                    // 追いかけ再生は1倍速で再生を開始する
-                    // DPlayer が前回の再生速度 (2倍速など) を表示へ復元していても実際の再生は1倍速になるため、
-                    // 設定の表示と実際の再生速度が乖離しないよう表示も1倍速へ揃える
-                    this.player.speed(1);
+                // プレイヤー再起動時は再起動前の速度、それ以外は前回再生時に DPlayer が保存した速度で開始する
+                // (追いかけ再生でも1倍速へ強制しない)
+                const playback_rate = options.playback_rate ?? this.player.user.get('speed');
+                if (playback_rate > 0) {
+                    this.player.speed(playback_rate);
+                }
+
+                // オリジナル画質 (mpeg2toh264 / mpegts.js) では初回シークが読み込み完了時に
+                // リセットされ、録画マージンのスキップや前回位置の復元が効かない場合がある
+                // 再生可能になった時点で位置がずれていたら、1回だけシークし直す
+                if (this.player.type === 'mpeg2toh264' || this.player.type === 'mpegts') {
+                    const retry_initial_seek = () => {
+                        if (this.player === null || this.destroyed === true) return;
+                        if (Math.abs(this.player.video.currentTime - seek_seconds) > 2) {
+                            this.player.seek(seek_seconds);
+                            const rate = options.playback_rate ?? this.player.user.get('speed');
+                            if (rate > 0) this.player.speed(rate);
+                        }
+                    };
+                    this.player.video.addEventListener('canplay', retry_initial_seek, {once: true});
+                    window.setTimeout(retry_initial_seek, 3000);
                 }
             };
 
