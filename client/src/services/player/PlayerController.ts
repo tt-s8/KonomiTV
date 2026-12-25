@@ -1703,7 +1703,8 @@ class PlayerController {
         }
 
         // チャプターマーカーを真円でバー中央に揃える (DPlayer 標準は縦長のピル状)
-        if (this.player.container.querySelector('.konomitv-marker-style') === null) {
+        if ((this.player.type === 'mpegts' || this.player.type === 'mpeg2toh264') &&
+            this.player.container.querySelector('.konomitv-marker-style') === null) {
             const style = document.createElement('style');
             style.classList.add('konomitv-marker-style');
             style.textContent = '.dplayer-highlight { width: 8px !important; height: 8px !important; ' +
@@ -1730,6 +1731,22 @@ class PlayerController {
             };
             const update_duration_display = () => {
                 if (this.player === null) return;
+                if (new URLSearchParams(window.location.search).has('debug') === true) {
+                    let debug_element = this.player.container.querySelector('.konomitv-debug') as HTMLElement | null;
+                    if (debug_element === null) {
+                        debug_element = document.createElement('div');
+                        debug_element.classList.add('konomitv-debug');
+                        debug_element.style.cssText = 'position:absolute;top:48px;left:8px;z-index:999;background:rgba(0,0,0,0.8);' +
+                            'color:#0f0;font-size:12px;padding:6px;white-space:pre;pointer-events:none;';
+                        this.player.container.appendChild(debug_element);
+                    }
+                    const video = this.player.video;
+                    debug_element.textContent =
+                        `type=${this.player.type} duration=${video.duration.toFixed(1)} current=${video.currentTime.toFixed(1)}\n` +
+                        `known=${known_duration().toFixed(1)} seekable=${video.seekable.length > 0 ? video.seekable.end(0).toFixed(1) : '-'} ` +
+                        `buffered=${video.buffered.length > 0 ? video.buffered.end(video.buffered.length - 1).toFixed(1) : '-'}\n` +
+                        `highlights=${this.player.container.querySelectorAll('.dplayer-highlight').length} boundaries=${this.chapter_boundaries.length}`;
+                }
                 const duration = known_duration();
                 if (duration <= 0) return;
                 // 同じ値を再代入すると MutationObserver が無限ループして固まるため、変わるときだけ書く
