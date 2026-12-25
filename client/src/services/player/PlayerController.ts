@@ -316,7 +316,10 @@ class PlayerController {
                 // キャプチャの「この場面から再生」などから使う
                 const url_params = new URLSearchParams(window.location.search);
                 const playback_position = Number(url_params.get('playback_position'));
-                if (url_params.has('playback_position') && Number.isFinite(playback_position)) {
+                if (url_params.has('original_start')) {
+                    seek_seconds = 0;
+                    is_url_playback_position = true;
+                } else if (url_params.has('playback_position') && Number.isFinite(playback_position)) {
                     seek_seconds = Math.max(0, playback_position);
                     is_url_playback_position = true;
                     console.log(`\u001b[31m[PlayerController] Seeking to ${seek_seconds} seconds. (URL Playback Position)`);
@@ -548,9 +551,12 @@ class PlayerController {
                         // オリジナル画質は常に画質リストの先頭に追加する
                         // 録画中はスナップショットセッション ID を付ける
                         // サーバー側でセッションごとに終端位置を保持し、録画が進むたびに全体サイズを伸ばしていく
+                        const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                        const start_byte = original_start > 0 && recorded_video.duration > 0
+                            ? Math.floor(recorded_video.file_size * original_start / recorded_video.duration) : 0;
                         const original_quality_url = recorded_video.status === 'Recording'
                             ? `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?snapshot_session=${crypto.randomUUID().split('-')[0]}`
-                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download`;
+                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download${start_byte > 0 ? `?start_byte=${start_byte}` : ''}`;
                         qualities.push({
                             name: original_quality_name,
                             type: recorded_video.video_codec === 'MPEG-2' ? 'mpeg2toh264' : 'mpegts',
@@ -1752,11 +1758,13 @@ class PlayerController {
                 // 同じ値を再代入すると MutationObserver が無限ループして固まるため、変わるときだけ書く
                 const dtime = this.player.container.querySelector('.dplayer-dtime');
                 if (dtime !== null && dtime.textContent !== format_time(duration)) dtime.textContent = format_time(duration);
+                const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                const display_current = original_start + this.player.video.currentTime;
                 const ptime = this.player.container.querySelector('.dplayer-ptime');
-                if (ptime !== null && ptime.textContent !== format_time(this.player.video.currentTime)) {
-                    ptime.textContent = format_time(this.player.video.currentTime);
+                if (ptime !== null && ptime.textContent !== format_time(display_current)) {
+                    ptime.textContent = format_time(display_current);
                 }
-                const played_ratio = Math.min(this.player.video.currentTime / duration, 1);
+                const played_ratio = Math.min(display_current / duration, 1);
                 const played_element = this.player.container.querySelector('.dplayer-played') as HTMLElement | null;
                 if (played_element === null || Math.abs(parseFloat(played_element.style.width) / 100 - played_ratio) > 0.001) {
                     this.player.bar.set('played', played_ratio, 'width');
@@ -1870,9 +1878,19 @@ class PlayerController {
                         const rect = bar_wrap.getBoundingClientRect();
                         if (rect.width <= 0) return;
                         const ratio = Math.min(Math.max((last_client_x - rect.left) / rect.width, 0), 1);
-                        this.player.video.currentTime = ratio * known_duration();
-                        this.player.play();
-                        update_duration_display();
+                        const target = ratio * known_duration();
+                        const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                        const seekable_end = this.player.video.seekable.length > 0
+                            ? original_start + this.player.video.seekable.end(0) : original_start;
+                        if (target >= original_start && target <= seekable_end) {
+                            this.player.video.currentTime = target - original_start;
+                            this.player.play();
+                            update_duration_display();
+                        } else {
+                            const url = new URL(window.location.href);
+                            url.searchParams.set('original_start', String(Math.floor(target)));
+                            window.location.href = url.toString();
+                        }
                     };
                     window.addEventListener('pointermove', on_move);
                     window.addEventListener('pointerup', on_up);

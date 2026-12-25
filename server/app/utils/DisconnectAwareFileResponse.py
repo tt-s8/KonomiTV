@@ -42,6 +42,7 @@ class DisconnectAwareFileResponse(FileResponse):
         content_disposition_type: str = 'attachment',
         file_size: int | None = None,
         etag_seed: str | None = None,
+        file_offset: int = 0,
     ) -> None:
         """
         Args:
@@ -60,6 +61,7 @@ class DisconnectAwareFileResponse(FileResponse):
         # 配信する範囲の長さを保持する (None の場合は物理ファイル全体を配信する)
         self.file_size = file_size
         self.etag_seed = etag_seed
+        self.file_offset = file_offset
 
         # Starlette は stat_result.st_size をファイルサイズとして Range を解析するため、
         # スナップショット配信では st_size だけを仮想ファイルサイズに差し替えた stat 結果を渡す
@@ -140,6 +142,8 @@ class DisconnectAwareFileResponse(FileResponse):
             await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
             return
         async with self._open_file() as file:
+            if self.file_offset > 0:
+                await file.seek(self.file_offset)
             remaining_bytes = self.file_size
             while remaining_bytes > 0:
                 chunk = await file.read(min(self.chunk_size, remaining_bytes))
