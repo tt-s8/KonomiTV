@@ -146,6 +146,23 @@ class PlayerController {
     // 連続したシークで古い動画要素のイベントが届いた場合に、最新の画面保持を維持する世代番号
     private original_seek_frame_generation = 0;
 
+    // Original 再生のシーク後に ARIB 字幕を再描画するイベントを登録した動画要素
+    private original_subtitle_seek_videos = new WeakSet<HTMLVideoElement>();
+
+    // 現在の再生バックエンドに応じて、録画全体を基準とした再生開始位置を返す
+    private getOriginalPlaybackStart(): number {
+        if (this.player === null || (this.player.type !== 'mpegts' && this.player.type !== 'mpeg2toh264')) {
+            return 0;
+        }
+        const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+        return Number.isFinite(original_start) ? Math.max(original_start, 0) : 0;
+    }
+
+    // 録画全体を基準とした再生位置を返す
+    private getPlaybackPosition(current_time: number): number {
+        return this.getOriginalPlaybackStart() + current_time;
+    }
+
     // 絶対位置 (番組先頭からの秒数) へシークする
     // オリジナル画質は読み込み済み範囲外だとサーバーオフセット配信へ切り替える
     private seekToAbsolute(target: number): void {
@@ -162,6 +179,7 @@ class PlayerController {
             ? original_start + this.player.video.seekable.end(0) : original_start;
         if (target >= original_start && target <= seekable_end) {
             this.player.video.currentTime = target - original_start;
+            this.player.danmaku?.seek();
             this.player.play();
             return;
         }
@@ -173,6 +191,7 @@ class PlayerController {
             if (playback_rate > 0) {
                 this.player.speed(playback_rate);
             }
+            this.player.danmaku?.seek();
         }, {once: true});
         this.player.switchVideo({
             url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
@@ -820,13 +839,17 @@ class PlayerController {
                                     })
                                     .sort((a, b) => a.time - b.time);
                                 if (unique_comments.length === 0 || this.player === null) return;
+                                const danmaku_comments = unique_comments.map((comment) => ({
+                                    ...comment,
+                                    time: comment.time - this.getOriginalPlaybackStart(),
+                                }));
                                 // DPlayer のコメント配列は時刻順であることが前提のため、挿入位置を探して差し込む
                                 const dan = this.player.danmaku!.dan;
-                                if (dan.length === 0 || unique_comments[0].time >= dan[dan.length - 1].time) {
+                                if (dan.length === 0 || danmaku_comments[0].time >= dan[dan.length - 1].time) {
                                     // 末尾への追加が大半のため、コメントが多い場合でも固まらないよう一括で追加する
-                                    dan.push(...unique_comments);
+                                    dan.push(...danmaku_comments);
                                 } else {
-                                    for (const comment of unique_comments) {
+                                    for (const comment of danmaku_comments) {
                                         let insert_index = dan.length;
                                         while (insert_index > 0 && dan[insert_index - 1].time > comment.time) insert_index--;
                                         dan.splice(insert_index, 0, comment);
@@ -1021,9 +1044,9 @@ class PlayerController {
                         this.player!.danmaku!.seek();
                         // コメントリストもシークバーに合わせてスクロールさせておく（コメントリストコンポーネントに通知）
                         // この時点ではまだ映像の読み込みが完了していない可能性が高いので、currentTime がまだ 0 か非数の場合は seek_seconds をそのまま使う
-                        let comment_seek_seconds = this.player!.video.currentTime;
-                        if (comment_seek_seconds === 0 || isNaN(comment_seek_seconds)) {
-                            comment_seek_seconds = seek_seconds;
+                        let comment_seek_seconds = this.getPlaybackPosition(this.player!.video.currentTime);
+                        if (comment_seek_seconds === this.getOriginalPlaybackStart() || isNaN(comment_seek_seconds)) {
+                            comment_seek_seconds = this.getPlaybackPosition(seek_seconds);
                         }
                         await Utils.sleep(0.1);  // 仮想スクローラーの準備ができるまで少し待つ
                         player_store.event_emitter.emit('PlaybackPositionChanged', {
@@ -1820,6 +1843,27 @@ class PlayerController {
         const mpegts_player = player.plugins.mpegts;
         if (mpegts_player === undefined) return;
 
+        // aribb24.js は seeking 時に字幕を消すが、seeked 時に表示中のキューを再確認しない
+        // 既に読み込まれた字幕がシーク先でも有効なら、字幕トラックの cuechange を再発火して描画する
+        const video = player.video;
+        if (this.original_subtitle_seek_videos.has(video) === false) {
+            this.original_subtitle_seek_videos.add(video);
+            video.addEventListener('seeked', () => {
+                window.requestAnimationFrame(() => {
+                    if (this.player !== player || player.video !== video ||
+                        player.plugins.mpegts !== mpegts_player) {
+                        return;
+                    }
+                    for (let index = 0; index < video.textTracks.length; index++) {
+                        const track = video.textTracks[index];
+                        if (track.kind === 'metadata' && track.label.startsWith('ARIB B24 Japanese')) {
+                            track.dispatchEvent(new Event('cuechange'));
+                        }
+                    }
+                });
+            });
+        }
+
         mpegts_player.on(mpegts.Events.PES_PRIVATE_DATA_ARRIVED, (data) => {
             if (this.player !== player || player.plugins.mpegts !== mpegts_player ||
                 data.stream_id !== 0xBD || data.data[0] !== 0x80 || data.pts === undefined) {
@@ -1923,7 +1967,7 @@ class PlayerController {
                 // 同じ値を再代入すると MutationObserver が無限ループして固まるため、変わるときだけ書く
                 const dtime = this.player.container.querySelector('.dplayer-dtime');
                 if (dtime !== null && dtime.textContent !== format_time(duration)) dtime.textContent = format_time(duration);
-                const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                const original_start = this.getOriginalPlaybackStart();
                 const dan = this.player.danmaku?.dan;
                 if (dan !== undefined && dan.length > 0) {
                     const applied = (this.player as any).__comment_offset_applied ?? 0;
@@ -1932,6 +1976,7 @@ class PlayerController {
                             comment.time -= (original_start - applied);
                         }
                         (this.player as any).__comment_offset_applied = original_start;
+                        this.player.danmaku?.seek();
                     }
                 }
                 const display_current = original_start + this.player.video.currentTime;
@@ -2607,7 +2652,7 @@ class PlayerController {
                     return;
                 }
                 player_store.event_emitter.emit('PlaybackPositionChanged', {
-                    playback_position: this.player.video.currentTime,
+                    playback_position: this.getPlaybackPosition(this.player.video.currentTime),
                 });
             });
 

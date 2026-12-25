@@ -20,6 +20,9 @@ class CMSkipManager implements PlayerManager {
     // 終了間際に入った場合はスキップするほどでもなく、シーク直後の再判定による不安定な動作も避けられる
     private static readonly SKIP_END_MARGIN = 0.3;
 
+    // 録画開始直後の誤検出された CM 区間は自動スキップしない
+    private static readonly INITIAL_SECTION_IGNORE_SECONDS = 5;
+
     // 「戻る」ボタンを含む通知を表示しておく秒数
     private static readonly NOTIFICATION_TIMEOUT = 6;
 
@@ -136,11 +139,13 @@ class CMSkipManager implements PlayerManager {
             return;
         }
 
+        const player_store = usePlayerStore();
         const original_start = this.getOriginalStart();
         const current_time = original_start + this.player.video.currentTime;
-        const duration = Number.isFinite(this.player.video.duration)
-            ? original_start + this.player.video.duration
-            : this.player.video.duration;
+        const recorded_video = player_store.recorded_program.recorded_video;
+        const duration = recorded_video.status === 'Recording'
+            ? Math.max(recorded_video.duration - 12, 0)
+            : recorded_video.duration;
 
         // 再生位置が CM 区間から出ていれば、その区間の無視を解除する
         this.updateIgnoredSections(current_time, false);
@@ -148,6 +153,10 @@ class CMSkipManager implements PlayerManager {
         for (let index = 0; index < this.cm_sections.length; index++) {
             const section = this.cm_sections[index];
 
+            // 録画開始直後の CM マーカーは誤検出の可能性が高いため自動スキップしない
+            if (section.start_time <= CMSkipManager.INITIAL_SECTION_IGNORE_SECONDS) {
+                continue;
+            }
             // 動画の最後まで続く CM 区間は、終了位置へシークするとループ再生で先頭に戻ってしまうため、そのまま再生する
             if (Number.isFinite(duration) && section.end_time >= duration - 1.0) {
                 continue;
