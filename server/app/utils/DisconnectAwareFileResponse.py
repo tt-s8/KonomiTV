@@ -3,9 +3,11 @@ import hashlib
 import os
 from collections.abc import Mapping
 from email.utils import formatdate
+from secrets import token_hex
 
 from starlette._utils import create_collapsing_task_group
 from starlette.background import BackgroundTask
+from starlette.datastructures import MutableHeaders
 from starlette.responses import FileResponse
 from starlette.types import Message, Receive, Scope, Send
 
@@ -25,9 +27,9 @@ class DisconnectAwareFileResponse(FileResponse):
     ref: https://github.com/Kludex/starlette/pull/3390
     ref: https://github.com/libratechw/starlette/commit/17e3955f997c2f271a08057fe649abadcc482f77
 
-    file_size を指定した場合は、物理ファイルの先頭から file_size バイトまでを
-    その長さの完成ファイルとして配信する (録画中の追いかけ再生のスナップショット配信用)
-    Range の解析や Content-Range の生成は Starlette に任せ、ファイルサイズだけを差し替える
+    file_size を指定した場合は、その長さの範囲を仮想ファイルとして配信する
+    file_offset を指定した場合は、仮想ファイル先頭に対応する物理ファイル位置を指定する
+    Range の解析や Content-Range の生成は Starlette に任せ、ファイルの読み出し位置だけを補正する
     """
 
     def __init__(
@@ -54,8 +56,9 @@ class DisconnectAwareFileResponse(FileResponse):
             filename (str | None): Content-Disposition に設定するファイル名
             stat_result (os.stat_result | None): ファイルの stat 結果 (file_size 指定時は必須)
             content_disposition_type (str): Content-Disposition の種別
-            file_size (int | None): 物理ファイルより短い範囲だけを配信するときの仮想ファイルサイズ
+            file_size (int | None): 仮想ファイルとして配信する範囲の長さ
             etag_seed (str | None): ETag の生成に使う文字列 (仮想ファイルサイズが変わっても ETag を固定したい場合に指定する)
+            file_offset (int): 仮想ファイルの先頭に対応する物理ファイル位置
         """
 
         # 配信する範囲の長さを保持する (None の場合は物理ファイル全体を配信する)
@@ -158,6 +161,122 @@ class DisconnectAwareFileResponse(FileResponse):
             if remaining_bytes > 0:
                 # 物理ファイルが仮想ファイルサイズより短い場合は、空の最終チャンクで応答を閉じる
                 await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+
+
+    async def _handle_single_range(
+        self,
+        send: Send,
+        start: int,
+        end: int,
+        file_size: int,
+        send_header_only: bool,
+    ) -> None:
+        """
+        単一 Range を仮想ファイル上の位置で応答し、物理ファイルの読み出し位置だけを補正する
+
+        Args:
+            send (Send): レスポンスを送信する関数
+            start (int): 仮想ファイル上の読み出し開始位置
+            end (int): 仮想ファイル上の読み出し終了位置 (含まない)
+            file_size (int): 仮想ファイルのサイズ
+            send_header_only (bool): ヘッダーだけを送信するかどうか (HEAD リクエスト)
+
+        Returns:
+            None
+        """
+
+        if self.file_offset == 0:
+            await super()._handle_single_range(send, start, end, file_size, send_header_only)
+            return
+
+        # Range の応答ヘッダーは仮想ファイル基準で生成し、実ファイルの読み出しだけオフセットする
+        headers = MutableHeaders(raw=list(self.raw_headers))
+        headers['content-range'] = f'bytes {start}-{end - 1}/{file_size}'
+        headers['content-length'] = str(end - start)
+        await send({'type': 'http.response.start', 'status': 206, 'headers': headers.raw})
+        if send_header_only is True:
+            await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+            return
+
+        async with self._open_file() as file:
+            await file.seek(self.file_offset + start)
+            remaining_bytes = end - start
+            while remaining_bytes > 0:
+                chunk = await file.read(min(self.chunk_size, remaining_bytes))
+                if len(chunk) == 0:
+                    raise RuntimeError(f'File at path {self.path} is shorter than expected.')
+                remaining_bytes -= len(chunk)
+                await send({
+                    'type': 'http.response.body',
+                    'body': chunk,
+                    'more_body': remaining_bytes > 0,
+                })
+
+
+    async def _handle_multiple_ranges(
+        self,
+        send: Send,
+        ranges: list[tuple[int, int]],
+        file_size: int,
+        send_header_only: bool,
+    ) -> None:
+        """
+        複数 Range を仮想ファイル上の位置で応答し、物理ファイルの読み出し位置だけを補正する
+
+        Args:
+            send (Send): レスポンスを送信する関数
+            ranges (list[tuple[int, int]]): 仮想ファイル上の読み出し範囲
+            file_size (int): 仮想ファイルのサイズ
+            send_header_only (bool): ヘッダーだけを送信するかどうか (HEAD リクエスト)
+
+        Returns:
+            None
+        """
+
+        if self.file_offset == 0:
+            await super()._handle_multiple_ranges(send, ranges, file_size, send_header_only)
+            return
+
+        # マルチパートのヘッダーと Content-Range は Starlette に生成させる
+        boundary = token_hex(13)
+        content_length, header_generator = self.generate_multipart(
+            ranges,
+            boundary,
+            file_size,
+            self.headers['content-type'],
+        )
+        headers = MutableHeaders(raw=list(self.raw_headers))
+        headers['content-type'] = f'multipart/byteranges; boundary={boundary}'
+        headers['content-length'] = str(content_length)
+        await send({'type': 'http.response.start', 'status': 206, 'headers': headers.raw})
+        if send_header_only is True:
+            await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+            return
+
+        async with self._open_file() as file:
+            for start, end in ranges:
+                await send({
+                    'type': 'http.response.body',
+                    'body': header_generator(start, end),
+                    'more_body': True,
+                })
+                await file.seek(self.file_offset + start)
+                while start < end:
+                    chunk = await file.read(min(self.chunk_size, end - start))
+                    if len(chunk) == 0:
+                        raise RuntimeError(f'File at path {self.path} is shorter than expected.')
+                    start += len(chunk)
+                    await send({
+                        'type': 'http.response.body',
+                        'body': chunk,
+                        'more_body': True,
+                    })
+                await send({'type': 'http.response.body', 'body': b'\r\n', 'more_body': True})
+            await send({
+                'type': 'http.response.body',
+                'body': f'--{boundary}--'.encode('latin-1'),
+                'more_body': False,
+            })
 
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
