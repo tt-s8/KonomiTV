@@ -1146,6 +1146,10 @@ async def VideoDownloadAPI(
         description='オリジナル画質シーク用に、このバイト位置から配信を開始する。',
         ge=0,
     )] = None,
+    start_seconds: Annotated[float | None, Query(
+        description='オリジナル画質シーク用に、この再生位置以前のキーフレームから配信を開始する。',
+        ge=0,
+    )] = None,
 ):
     """
     指定された録画番組に対応する録画ファイルをダウンロードする。<br>
@@ -1216,7 +1220,26 @@ async def VideoDownloadAPI(
             etag_seed = f'recording-snapshot-{recorded_program.id}-{snapshot_session}',
         )
 
-    # オリジナル画質シーク: 指定バイト位置からを仮想ファイルとして配信する
+    # オリジナル画質シーク: 指定位置以前のキーフレームからを仮想ファイルとして配信する
+    if start_seconds is not None and start_seconds > 0:
+        def ComputeOffset() -> int:
+            from pathlib import Path as FilePath
+            fp = FilePath(recorded_program.recorded_video.file_path)
+            stream_info = TSKeyFrameSeeker.findStreamInfo(fp)
+            base_dts = TSKeyFrameSeeker.findBaseDTS(fp, stream_info)
+            position = TSKeyFrameSeeker.seek(fp, stream_info, start_seconds, base_dts, round(10 * 90000))
+            return position.source_file_position
+        offset = await asyncio.to_thread(ComputeOffset)
+        stat_result = await file_path.stat()
+        return DisconnectAwareFileResponse(
+            path = file_path,
+            filename = filename,
+            media_type = media_type,
+            stat_result = stat_result,
+            file_size = stat_result.st_size - offset,
+            file_offset = offset,
+            etag_seed = f'original-seek-{recorded_program.id}-{offset}',
+        )
     if start_byte is not None and start_byte > 0:
         stat_result = await file_path.stat()
         offset = min(start_byte, stat_result.st_size)

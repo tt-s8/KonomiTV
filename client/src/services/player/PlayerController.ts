@@ -162,7 +162,7 @@ class PlayerController {
         url.searchParams.set('original_start', String(Math.floor(target)));
         window.history.replaceState(null, '', url.toString());
         this.player.switchVideo({
-            url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_byte=${start_byte}`,
+            url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
             type: this.player.type,
         });
         this.player.play();
@@ -585,7 +585,7 @@ class PlayerController {
                             ? Math.floor(recorded_video.file_size * original_start / recorded_video.duration) : 0;
                         const original_quality_url = recorded_video.status === 'Recording'
                             ? `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?snapshot_session=${crypto.randomUUID().split('-')[0]}`
-                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download${start_byte > 0 ? `?start_byte=${start_byte}` : ''}`;
+                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download${original_start > 0 ? `?start_seconds=${Math.floor(original_start)}` : ''}`;
                         qualities.push({
                             name: original_quality_name,
                             type: recorded_video.video_codec === 'MPEG-2' ? 'mpeg2toh264' : 'mpegts',
@@ -1916,6 +1916,9 @@ class PlayerController {
                             const index = Math.floor(ratio * known_duration() / tile.interval_sec);
                             const column = index % tile.column_count;
                             const row = Math.floor(index / tile.column_count);
+                            preview_element.style.width = `${tile.tile_width}px`;
+                            preview_element.style.height = `${tile.tile_height}px`;
+                            preview_element.style.backgroundSize = 'auto';
                             preview_element.style.backgroundPosition =
                                 `-${column * tile.tile_width}px -${row * tile.tile_height}px`;
                         }
@@ -1944,7 +1947,7 @@ class PlayerController {
                             url.searchParams.set('original_start', String(Math.floor(target)));
                             window.history.replaceState(null, '', url.toString());
                             this.player.switchVideo({
-                                url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_byte=${start_byte}`,
+                                url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
                                 type: this.player.type,
                             });
                             this.player.play();
