@@ -139,6 +139,35 @@ class PlayerController {
     // シークバー上のマーカー (CM / 本編) と同じ位置で、前後のチャプターへ移動するボタンが利用する
     private chapter_boundaries: number[] = [];
 
+    // 絶対位置 (番組先頭からの秒数) へシークする
+    // オリジナル画質は読み込み済み範囲外だとサーバーオフセット配信へ切り替える
+    private seekToAbsolute(target: number): void {
+        if (this.player === null) return;
+        if (this.player.type !== 'mpegts' && this.player.type !== 'mpeg2toh264') {
+            this.player.seek(target);
+            return;
+        }
+        const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+        const seekable_end = this.player.video.seekable.length > 0
+            ? original_start + this.player.video.seekable.end(0) : original_start;
+        if (target >= original_start && target <= seekable_end) {
+            this.player.video.currentTime = target - original_start;
+            this.player.play();
+            return;
+        }
+        const recorded_video = usePlayerStore().recorded_program.recorded_video;
+        const start_byte = recorded_video.duration > 0
+            ? Math.floor(recorded_video.file_size * target / recorded_video.duration) : 0;
+        const url = new URL(window.location.href);
+        url.searchParams.set('original_start', String(Math.floor(target)));
+        window.history.replaceState(null, '', url.toString());
+        this.player.switchVideo({
+            url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_byte=${start_byte}`,
+            type: this.player.type,
+        });
+        this.player.play();
+    }
+
     // ライブ再生開始時の一時ミュートを、保存済みミュートと区別するフラグ
     // 一時ミュートで発火した volumechange を、ユーザー操作として保存しないために使う
     private is_live_startup_temporary_muted = false;
@@ -1534,19 +1563,25 @@ class PlayerController {
             // (境目へシークした直後は、再生位置が境目より少し手前になることがあるため、0.5 秒以内の境目は現在位置とみなして飛ばす)
             this.player.container.querySelector(next_button_selector)!.addEventListener('click', () => {
                 if (this.destroyed === true || this.player === null) return;
-                const next_boundary = this.chapter_boundaries.find((time) => time > this.player!.video.currentTime + 0.5);
+                const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                const current = (this.player.type === 'mpegts' || this.player.type === 'mpeg2toh264')
+                    ? original_start + this.player!.video.currentTime : this.player!.video.currentTime;
+                const next_boundary = this.chapter_boundaries.find((time) => time > current + 0.5);
                 if (next_boundary === undefined) {
                     this.player.notice('これ以降のチャプターはありません。', undefined, undefined, undefined);
                     return;
                 }
-                this.player.seek(next_boundary);
+                this.seekToAbsolute(next_boundary);
             });
             // 前のチャプター: 現在のチャプターの先頭が 3 秒より前にあれば、その先頭へ戻る
             // (チャプターの先頭付近で押したときは、さらに 1 つ前のチャプターの先頭へ戻る。前のチャプターが無ければ先頭へ戻る)
             this.player.container.querySelector(previous_button_selector)!.addEventListener('click', () => {
                 if (this.destroyed === true || this.player === null) return;
-                const previous_boundary = [...this.chapter_boundaries].reverse().find((time) => time < this.player!.video.currentTime - 3);
-                this.player.seek(previous_boundary ?? 0);
+                const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+                const current = (this.player.type === 'mpegts' || this.player.type === 'mpeg2toh264')
+                    ? original_start + this.player!.video.currentTime : this.player!.video.currentTime;
+                const previous_boundary = [...this.chapter_boundaries].reverse().find((time) => time < current - 3);
+                this.seekToAbsolute(previous_boundary ?? 0);
             });
         }
 
