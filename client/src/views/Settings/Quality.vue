@@ -122,7 +122,7 @@
                     （ ⚠️ 数 GB ある録画ファイルを直接ストリーミングするため、屋外で使うと「ギガ」を大量に消費します）<br>
                 </div>
                 <div class="settings__item-label mt-1">
-                    現時点では H.264 / HEVC 録画の直接再生には対応していません。デフォルト画質を [Original (MPEG-2)] にしていても、該当録画では自動的に 1080p (60fps) / 1080p (24fps モード有効時) が選択されます。<br>
+                    H.264 / HEVC 録画は [Original (H.264)] / [Original (HEVC)] として直接再生できます (HEVC はブラウザの対応が必要です)。<br>
                     実験的機能のため、微妙にカクついたり、低スペックな端末では再生が重くなる可能性があります。<br>
                 </div>
                 <div class="settings__item-label mt-2">

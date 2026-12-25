@@ -520,14 +520,21 @@ class PlayerController {
 
                     // ビデオストリーミング API のベース URL
                     const streaming_api_base_url = `${Utils.api_base_url}/streams/video/${player_store.recorded_program.id}`;
-                    // MPEG-TS コンテナに格納された MPEG-2 映像の場合のみ、mpeg2toh264 によるオリジナル画質を利用可能とする
-                    // 現状 MPEG-TS コンテナに格納された H.264/H.265 映像には対応していない
+                    // MPEG-TS コンテナの映像はオリジナル画質を利用可能とする
+                    // MPEG-2 は mpeg2toh264、H.264/H.265 は mpegts.js でそのまま再生する
                     // 録画中も、保存済み範囲だけを配信するスナップショットとして再生できる (終端は録画の進行に合わせて伸びる)
                     const recorded_video = player_store.recorded_program.recorded_video;
+                    // H.265 はブラウザが HEVC の MSE 再生に対応している場合のみ利用可能とする
+                    const is_hevc_mse_supported = PlayerUtils.isHEVCVideoSupported();
                     const is_original_quality_available = (
                         recorded_video.container_format === 'MPEG-TS' &&
-                        recorded_video.video_codec === 'MPEG-2'
+                        (recorded_video.video_codec === 'MPEG-2' ||
+                         recorded_video.video_codec === 'H.264' ||
+                         (recorded_video.video_codec === 'H.265' && is_hevc_mse_supported === true))
                     );
+                    const original_quality_name = recorded_video.video_codec === 'H.265' ? 'Original (HEVC)'
+                        : recorded_video.video_codec === 'H.264' ? 'Original (H.264)'
+                            : 'Original (MPEG-2)';
                     if (is_original_quality_available === true) {
                         // オリジナル画質は常に画質リストの先頭に追加する
                         // 録画中はスナップショットセッション ID を付ける
@@ -536,8 +543,8 @@ class PlayerController {
                             ? `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?snapshot_session=${crypto.randomUUID().split('-')[0]}`
                             : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download`;
                         qualities.push({
-                            name: 'Original (MPEG-2)',
-                            type: 'mpeg2toh264',
+                            name: original_quality_name,
+                            type: recorded_video.video_codec === 'MPEG-2' ? 'mpeg2toh264' : 'mpegts',
                             url: original_quality_url,
                         });
                     }
@@ -559,9 +566,9 @@ class PlayerController {
                     // デフォルトの画質
                     // ビデオ視聴時はラジオは考慮しない
                     let default_quality: string;
-                    // デフォルト画質に original が指定されている場合、非対応の録画番組を除き、デフォルト画質を "Original (MPEG-2)" に設定する
+                    // デフォルト画質に original が指定されている場合、非対応の録画番組を除き、デフォルト画質をオリジナル画質に設定する
                     if (this.quality_profile.video_streaming_quality === 'original') {
-                        default_quality = is_original_quality_available === true ? 'Original (MPEG-2)' : original_quality_fallback;
+                        default_quality = is_original_quality_available === true ? original_quality_name : original_quality_fallback;
                     } else {
                         // DPlayer は表示名と完全一致する画質を選ぶため、1080p-60fps のみ表示名へ変換する
                         default_quality = this.quality_profile.video_streaming_quality === '1080p-60fps' ?
@@ -573,12 +580,12 @@ class PlayerController {
                         recorded_video.status === 'Recording' &&
                         is_original_quality_available === true &&
                         this.quality_profile.video_chase_playback_original_quality === true) {
-                        default_quality = 'Original (MPEG-2)';
+                        default_quality = original_quality_name;
                     }
                     if (options.default_quality !== null) {
                         // PlayerController.init() のオプションでデフォルト画質が指定されている場合は
                         // 画質プロファイルに記載の画質ではなく、指定された（前回再生時の）画質を使ってレジュームする
-                        if (options.default_quality === 'Original (MPEG-2)' && is_original_quality_available === false) {
+                        if (options.default_quality.startsWith('Original (') && is_original_quality_available === false) {
                             // 明示的にオリジナル画質がデフォルト画質として指定されているが非対応の録画番組のとき、
                             // 通常の（内部的に再エンコードを挟む）最高画質に切り替える
                             default_quality = original_quality_fallback;
@@ -1000,7 +1007,10 @@ class PlayerController {
                         // メインスレッドから再生処理を分離することで、低スペック端末で DOM 描画の遅延が影響して映像再生が詰まる問題が解消される
                         // MSE in Worker が使えない環境では自動的に mpegts.js 側でフォールバックされるため、基本的に true を設定する
                         // ただし Windows 版 Microsoft Edge では MSE in Worker 有効時のみ H.265 / HEVC 再生が動作しないため、この場合のみ無効化する
-                        enableWorkerForMSE: (is_hevc_playback === true && is_hevc_video_supported_in_worker === false) ? false : true,
+                        enableWorkerForMSE: ((is_hevc_playback === true ||
+                            (this.playback_mode === 'Video' &&
+                             player_store.recorded_program.recorded_video.video_codec === 'H.265')) &&
+                            is_hevc_video_supported_in_worker === false) ? false : true,
                         // 再生開始まで 2048KB のバッファを貯める (?)
                         // あまり大きくしすぎてもどうも効果がないようだが、小さくしたり無効化すると特に Safari で不安定になる
                         enableStashBuffer: true,
@@ -1305,6 +1315,14 @@ class PlayerController {
                 if (this.player.video.seekable.length > 0) {
                     mpeg2toh264_player.removeEventListener('seekable', apply_initial_seek);
                     apply_initial_seek();
+                }
+            } else if (this.player.type === 'mpegts' && this.playback_mode === 'Video') {
+                // mpegts.js の VOD 再生 (H.264/H.265 オリジナル画質) では、メタデータ取得前のシークが
+                // 再生時間の確定時にリセットされる場合があるため、loadedmetadata 後に位置を復元する
+                if (this.player.video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+                    apply_initial_seek();
+                } else {
+                    this.player.video.addEventListener('loadedmetadata', apply_initial_seek, {once: true});
                 }
             } else {
                 apply_initial_seek();
