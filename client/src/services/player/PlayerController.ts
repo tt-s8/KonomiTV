@@ -1310,22 +1310,6 @@ class PlayerController {
                     this.player.speed(playback_rate);
                 }
 
-                // オリジナル画質 (mpeg2toh264 / mpegts.js) では初回シークが読み込み完了時に
-                // リセットされ、録画マージンのスキップや前回位置の復元が効かない場合がある
-                // 再生可能になった時点で位置がずれていたら、1回だけシークし直す
-                if (this.player.type === 'mpeg2toh264' || this.player.type === 'mpegts') {
-                    const retry_initial_seek = () => {
-                        if (this.player === null || this.destroyed === true) return;
-                        if (this.player.video.currentTime < seek_seconds - 2) {
-                            this.player.seek(seek_seconds);
-                            this.player.hideNotice();
-                            const rate = options.playback_rate ?? this.player.user.get('speed');
-                            if (rate > 0) this.player.speed(rate);
-                        }
-                    };
-                    this.player.video.addEventListener('canplay', retry_initial_seek, {once: true});
-                    window.setTimeout(retry_initial_seek, 3000);
-                }
             };
 
             // 直接 TS 再生時は、ファイル全体のシーク範囲が判明した後に1回だけ位置を復元する
@@ -1731,6 +1715,15 @@ class PlayerController {
                 const ptime = this.player.container.querySelector('.dplayer-ptime');
                 if (ptime !== null) ptime.textContent = format_time(this.player.video.currentTime);
                 this.player.bar.set('played', Math.min(this.player.video.currentTime / duration, 1), 'width');
+                // チャプターマーカーも既知の録画時間のスケールへ揃える
+                // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
+                const highlight_elements = this.player.container.querySelectorAll('.dplayer-highlight');
+                highlight_elements.forEach((element, index) => {
+                    const time = this.chapter_boundaries[index];
+                    if (time !== undefined) {
+                        (element as HTMLElement).style.left = `${Math.min(time / duration, 1) * 100}%`;
+                    }
+                });
                 if (this.player.video.buffered.length > 0) {
                     const buffered_end = this.player.video.buffered.end(this.player.video.buffered.length - 1);
                     this.player.bar.set('loaded', Math.min(buffered_end / duration, 1), 'width');

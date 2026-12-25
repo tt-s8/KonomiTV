@@ -182,13 +182,16 @@ class MediaSessionManager implements PlayerManager {
                 if (Number.isNaN(this.player.video.duration) === true) {
                     return;
                 }
+                // オリジナル画質では video.duration が読み込み済み範囲までしかなく、
+                // 再生位置がそれを超えると setPositionState が例外を投げて自動 PiP 等が壊れるため丸める
+                const duration = Math.max(this.player.video.duration, this.player.video.currentTime);
                 navigator.mediaSession.setPositionState({
                     // 現在の動画の長さ
-                    duration: this.player.video.duration,
+                    duration: duration,
                     // 現在の動画の再生速度
                     playbackRate: this.player.video.playbackRate,
                     // 現在の動画の再生位置
-                    position: this.player.video.currentTime,
+                    position: Math.min(this.player.video.currentTime, duration),
                 });
             }
         }
