@@ -1730,9 +1730,13 @@ class PlayerController {
                 }
                 // チャプターマーカーも既知の録画時間のスケールへ揃える
                 // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
-                this.player.container.querySelectorAll('.dplayer-highlight').forEach((element) => {
-                    (element as HTMLElement).style.display = 'none';
-                });
+                // DPlayer 標準マーカーは durationchange のたびに再生成されるため、CSS で常に隠す
+                if (this.player.container.querySelector('.konomitv-hide-highlight') === null) {
+                    const style = document.createElement('style');
+                    style.classList.add('konomitv-hide-highlight');
+                    style.textContent = '.dplayer-highlight { display: none !important; }';
+                    this.player.container.appendChild(style);
+                }
                 const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
                 if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
                     let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
