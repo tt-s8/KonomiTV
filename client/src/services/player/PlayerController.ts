@@ -1695,6 +1695,15 @@ class PlayerController {
             }, 5 * 1000);
         }
 
+        // チャプターマーカーを真円でバー中央に揃える (DPlayer 標準は縦長のピル状)
+        if (this.player.container.querySelector('.konomitv-marker-style') === null) {
+            const style = document.createElement('style');
+            style.classList.add('konomitv-marker-style');
+            style.textContent = '.dplayer-highlight { width: 8px !important; height: 8px !important; ' +
+                'border-radius: 50% !important; top: 50% !important; transform: translate(-50%, -50%) !important; }';
+            this.player.container.appendChild(style);
+        }
+
         // ビデオ視聴 (オリジナル画質): mpegts.js / mpeg2toh264 は読み込み済み範囲までしか
         // video.duration が伸びず、再生時間表示とシークバーが再生に伴って増え続けてしまう
         // サーバー側で既知の録画時間 (追いかけ再生時は保存済み末尾 - 安全余裕) を正として表示を揃える
