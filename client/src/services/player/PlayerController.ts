@@ -1778,7 +1778,7 @@ class PlayerController {
             const style = document.createElement('style');
             style.classList.add('konomitv-marker-style');
             style.textContent = '.dplayer-highlight { width: 8px !important; height: 8px !important; ' +
-                'border-radius: 50% !important; top: 11.5px !important; transform: translate(-50%, -50%) !important; z-index: 20 !important; display: block !important; }';
+                'border-radius: 50% !important; top: 8px !important; transform: translate(-50%, -50%) !important; z-index: 20 !important; display: block !important; }';
             this.player.container.appendChild(style);
         }
 
@@ -1844,7 +1844,7 @@ class PlayerController {
                         for (const time of this.chapter_boundaries) {
                             const marker = document.createElement('div');
                             marker.classList.add('konomitv-chapter-marker');
-                            marker.style.cssText = 'position:absolute;top:11.5px;width:6px;height:6px;border-radius:50%;' +
+                            marker.style.cssText = 'position:absolute;top:8px;width:6px;height:6px;border-radius:50%;' +
                                 'background-color:#fff;transform:translate(-50%,-50%);z-index:20;pointer-events:none;';
                             marker.dataset.time = String(time);
                             bar_wrap_element.appendChild(marker);
@@ -1945,11 +1945,13 @@ class PlayerController {
                             const index = Math.floor(ratio * known_duration() / tile.interval_sec);
                             const column = index % tile.column_count;
                             const row = Math.floor(index / tile.column_count);
-                            preview_element.style.width = `${tile.tile_width}px`;
-                            preview_element.style.height = `${tile.tile_height}px`;
-                            preview_element.style.backgroundSize = 'auto';
+                            const preview_scale = 180 / tile.tile_width;
+                            preview_element.style.width = '180px';
+                            preview_element.style.height = '101px';
+                            preview_element.style.backgroundSize =
+                                `${tile.image_width * preview_scale}px ${tile.image_height * preview_scale}px`;
                             preview_element.style.backgroundPosition =
-                                `-${column * tile.tile_width}px -${row * tile.tile_height}px`;
+                                `-${column * 180}px -${row * tile.tile_height * preview_scale}px`;
                         }
                     };
                     const on_up = () => {
