@@ -602,9 +602,16 @@ class JikkyoClient:
                         continue
                     if date_epoch < start_epoch or date_epoch > end_epoch:
                         continue
+                    # vpos (1/100秒単位) の小数部で1秒未満を補う
+                    comment_time = float(date_epoch - start_epoch)
+                    try:
+                        vpos = int(attrs.get('vpos', ''))
+                        comment_time += (vpos % 100) / 100
+                    except ValueError:
+                        pass
                     color, position, size = self.parseCommentCommand(attrs.get('mail'))
                     comments.append(schemas.JikkyoComment(
-                        time = float(date_epoch - start_epoch),
+                        time = comment_time,
                         type = position,
                         size = size,
                         color = color,
