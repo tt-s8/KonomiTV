@@ -720,10 +720,15 @@ class PlayerController {
                                 if (unique_comments.length === 0 || this.player === null) return;
                                 // DPlayer のコメント配列は時刻順であることが前提のため、挿入位置を探して差し込む
                                 const dan = this.player.danmaku!.dan;
-                                for (const comment of unique_comments) {
-                                    let insert_index = dan.length;
-                                    while (insert_index > 0 && dan[insert_index - 1].time > comment.time) insert_index--;
-                                    dan.splice(insert_index, 0, comment);
+                                if (dan.length === 0 || unique_comments[0].time >= dan[dan.length - 1].time) {
+                                    // 末尾への追加が大半のため、コメントが多い場合でも固まらないよう一括で追加する
+                                    dan.push(...unique_comments);
+                                } else {
+                                    for (const comment of unique_comments) {
+                                        let insert_index = dan.length;
+                                        while (insert_index > 0 && dan[insert_index - 1].time > comment.time) insert_index--;
+                                        dan.splice(insert_index, 0, comment);
+                                    }
                                 }
                                 player_store.event_emitter.emit('CommentReceived', {
                                     is_initial_comments: false,
@@ -820,9 +825,14 @@ class PlayerController {
                                 }
                                 tick_count++;
                                 const release_until = this.player.video.currentTime + 180;
-                                const releasing = buffered_comments.filter((comment) => comment.time <= release_until);
+                                // コメントが多い番組で一括追加が固まらないよう、1回に解放する件数を制限する
+                                const releasing = buffered_comments
+                                    .filter((comment) => comment.time <= release_until)
+                                    .sort((a, b) => a.time - b.time)
+                                    .slice(0, 500);
+                                const released_set = new Set(releasing);
                                 buffered_comments.splice(0, buffered_comments.length,
-                                    ...buffered_comments.filter((comment) => comment.time > release_until));
+                                    ...buffered_comments.filter((comment) => released_set.has(comment) === false));
                                 append_comments(releasing);
 
                                 // 30秒ごとに過去ログ API の差分取得と録画完了チェックを行う

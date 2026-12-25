@@ -1257,12 +1257,23 @@ async def VideoJikkyoCommentsAPI(
         if since is not None:
             fetch_start_time = recording_start_time + timedelta(seconds=since)
 
-        # ニコニコ実況 過去ログ API から一致する過去ログコメントを取得して返す
         jikkyo_client = JikkyoClient(recorded_program.channel.network_id, recorded_program.channel.service_id)
-        jikkyo_comments = await jikkyo_client.fetchJikkyoComments(
-            fetch_start_time,
-            recording_end_time,
-        )
+
+        # NicojCatch のローカルログが設定されていれば、反映遅れのないそちらを優先する
+        # ログが見つからない場合は過去ログ API にフォールバックする
+        jikkyo_comments = None
+        if Config().video.nicojk_log_folder is not None:
+            jikkyo_comments = await jikkyo_client.fetchLocalJikkyoComments(
+                Config().video.nicojk_log_folder,
+                fetch_start_time,
+                recording_end_time,
+            )
+        if jikkyo_comments is None:
+            # ニコニコ実況 過去ログ API から一致する過去ログコメントを取得して返す
+            jikkyo_comments = await jikkyo_client.fetchJikkyoComments(
+                fetch_start_time,
+                recording_end_time,
+            )
         if since is not None:
             for comment in jikkyo_comments.comments:
                 comment.time += since

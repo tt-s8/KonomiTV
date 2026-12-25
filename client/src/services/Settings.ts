@@ -143,6 +143,7 @@ export interface IServerSettings {
         recorded_folders: string[];
         exclude_scan_paths: string[];
         recorded_folders_polling_interval: number;
+        nicojk_log_folder: string | null;
     };
     capture: {
         upload_folders: string[];
@@ -175,6 +176,7 @@ export const IServerSettingsDefault: IServerSettings = {
         recorded_folders: [],
         exclude_scan_paths: [],
         recorded_folders_polling_interval: 5.0,
+        nicojk_log_folder: null,
     },
     capture: {
         upload_folders: [],

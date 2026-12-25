@@ -258,6 +258,18 @@
                 </v-btn>
             </div>
             <div class="settings__item">
+                <div class="settings__item-heading">NicojCatch の実況コメントログフォルダの絶対パス</div>
+                <div class="settings__item-label">
+                    NicojCatch が保存した実況コメントログ (NicoJK フォルダ) の絶対パスを指定すると、録画番組・追いかけ再生のコメントを過去ログ API よりローカルログから優先して取得します。<br>
+                    過去ログ API の反映遅れがなくなるため、追いかけ再生でもコメントが途切れにくくなります。未指定の場合は従来通り過去ログ API を使います。<br>
+                </div>
+                <v-text-field class="settings__item-form" color="primary" variant="outlined" hide-details
+                    placeholder="例: C:\DTV\TvtPlay\TVTest_64bit\Plugins\NicoJK"
+                    :density="is_form_dense ? 'compact' : 'default'"
+                    v-model="server_settings.video.nicojk_log_folder">
+                </v-text-field>
+            </div>
+            <div class="settings__item">
                 <div class="settings__item-heading">ネットワーク上の録画フォルダの確認間隔 (分)</div>
                 <div class="settings__item-label">
                     Linux で NFS や SMB (CIFS) などのネットワーク上にある録画フォルダは、ファイルの追加・変更を OS の変更通知で検知できません。そのため、この間隔で定期的にフォルダを確認します。デフォルトは 5 (分) です。<br>

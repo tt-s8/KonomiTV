@@ -3,7 +3,10 @@
 # ref: https://stackoverflow.com/a/33533514/17124142
 from __future__ import annotations
 
+import asyncio
+import html
 import json
+import pathlib
 import re
 from datetime import datetime
 from typing import Any, ClassVar, Literal, NotRequired, TypedDict, cast
@@ -533,6 +536,91 @@ class JikkyoClient:
             is_success = True,
             comments = jikkyo_comments,
             detail = '過去ログコメントを取得しました。',
+        )
+
+
+    async def fetchLocalJikkyoComments(
+        self,
+        nicojk_log_folder: pathlib.Path,
+        recording_start_time: datetime,
+        recording_end_time: datetime,
+    ) -> schemas.JikkyoComments | None:
+        """
+        NicojCatch が保存した実況コメントログからコメントを取得する
+        ログが見つからない・コメントが1件もない場合は None を返し、呼び出し側で過去ログ API にフォールバックする
+
+        Args:
+            nicojk_log_folder (pathlib.Path): NicoJK フォルダの絶対パス
+            recording_start_time (datetime): 録画開始時刻
+            recording_end_time (datetime): 録画終了時刻
+
+        Returns:
+            schemas.JikkyoComments | None: 実況コメントのリスト、取得できなかった場合は None
+        """
+
+        if self.jikkyo_id is None:
+            return None
+        jikkyo_id = self.jikkyo_id
+
+        start_epoch = int(recording_start_time.timestamp())
+        end_epoch = int(recording_end_time.timestamp())
+
+        def read_local_comments() -> list[schemas.JikkyoComment]:
+            # ログは NicoJK フォルダ直下の jk{チャンネルID} フォルダに、最初のコメントの UNIX 時刻を名前として保存される
+            channel_folder = nicojk_log_folder / jikkyo_id
+            if channel_folder.is_dir() is False:
+                return []
+            comments: list[schemas.JikkyoComment] = []
+            for log_path in sorted(channel_folder.glob('*.txt')):
+                # ファイル名の時刻が録画範囲から大きく外れるログは対象外
+                # 録画開始直前から取得が始まる場合があるため、前後10分まで許容する
+                try:
+                    log_epoch = int(log_path.stem)
+                except ValueError:
+                    continue
+                if log_epoch < start_epoch - 600 or log_epoch > end_epoch + 600:
+                    continue
+                try:
+                    raw = log_path.read_bytes()
+                except OSError:
+                    continue
+                # ログの文字コードは環境により UTF-8 / Shift_JIS の両方がありうる
+                try:
+                    text = raw.decode('utf-8')
+                except UnicodeDecodeError:
+                    text = raw.decode('cp932', errors='replace')
+                for match in re.finditer(r'<chat\s([^>]*)>(.*?)</chat>', text):
+                    attrs = dict(re.findall(r'(\w+)="([^"]*)"', match.group(1)))
+                    if attrs.get('abone') == '1' or attrs.get('deleted') == '1':
+                        continue
+                    comment = html.unescape(match.group(2))
+                    if comment == '' or self.isSpecialCommandComment(comment, attrs.get('premium')):
+                        continue
+                    try:
+                        date_epoch = int(attrs['date'])
+                    except (KeyError, ValueError):
+                        continue
+                    if date_epoch < start_epoch or date_epoch > end_epoch:
+                        continue
+                    color, position, size = self.parseCommentCommand(attrs.get('mail'))
+                    comments.append(schemas.JikkyoComment(
+                        time = float(date_epoch - start_epoch),
+                        type = position,
+                        size = size,
+                        color = color,
+                        author = attrs.get('user_id', ''),
+                        text = comment,
+                    ))
+            comments.sort(key=lambda comment: comment.time)
+            return comments
+
+        comments = await asyncio.to_thread(read_local_comments)
+        if len(comments) == 0:
+            return None
+        return schemas.JikkyoComments(
+            is_success = True,
+            comments = comments,
+            detail = 'ローカルの実況コメントログを取得しました。',
         )
 
 

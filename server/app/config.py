@@ -391,6 +391,9 @@ class _ServerSettingsVideo(BaseModel):
     recorded_folders: list[DirectoryPath] = []
     exclude_scan_paths: list[str] = []
     recorded_folders_polling_interval: Annotated[float, Field(ge=0.1, strict=True, allow_inf_nan=False)] = 5.0
+    # NicojCatch が保存した実況コメントログ (NicoJK フォルダ) の絶対パス
+    # 設定されている場合、録画番組のコメントは過去ログ API よりローカルログを優先して取得する
+    nicojk_log_folder: DirectoryPath | None = None
 
     @field_validator('recorded_folders', mode='before')
     def validate_recorded_folders(cls, recorded_folders: Any, info: ValidationInfo) -> Any:
