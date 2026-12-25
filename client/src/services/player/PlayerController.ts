@@ -1717,8 +1717,13 @@ class PlayerController {
                 }
             };
             update_duration_display();
+            // DPlayer 標準の表示更新 (video.duration スケール) と競合してチラつかないよう、
+            // 同じイベントで後から上書きする (リスナー登録順で DPlayer 内部より後に実行される)
             this.player.on('loadedmetadata', update_duration_display);
             this.player.on('durationchange', update_duration_display);
+            this.player.on('timeupdate', update_duration_display);
+            this.player.on('progress', update_duration_display);
+            this.player.on('seeked', update_duration_display);
 
             // シークバーのクリック/ドラッグも既知の録画時間のスケールでシークする
             // DPlayer 標準の処理は video.duration (読み込み済み範囲) のスケールでシークしてしまうため横取りする
@@ -1758,7 +1763,9 @@ class PlayerController {
                         player_store.recorded_program = latest;
                     }
                 }
-                update_duration_display();
+                if (player_store.recorded_program.recorded_video.status === 'Recording') {
+                    update_duration_display();
+                }
             }, 500);
         }
 
