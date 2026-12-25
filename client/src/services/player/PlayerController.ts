@@ -1790,6 +1790,8 @@ class PlayerController {
                 const video = player_store.recorded_program.recorded_video;
                 return video.status === 'Recording' ? Math.max(video.duration - 12, 0) : video.duration;
             };
+            let is_seeking = false;
+            let seek_ratio = 0;
             const format_time = (seconds: number): string => {
                 const total = Math.max(Math.floor(seconds), 0);
                 const hours = Math.floor(total / 3600);
@@ -1828,7 +1830,7 @@ class PlayerController {
                 if (ptime !== null && ptime.textContent !== format_time(display_current)) {
                     ptime.textContent = format_time(display_current);
                 }
-                const played_ratio = Math.min(display_current / duration, 1);
+                const played_ratio = is_seeking ? seek_ratio : Math.min(display_current / duration, 1);
                 const played_element = this.player.container.querySelector('.dplayer-played') as HTMLElement | null;
                 if (played_element === null || Math.abs(parseFloat(played_element.style.width) / 100 - played_ratio) > 0.001) {
                     this.player.bar.set('played', played_ratio, 'width');
@@ -1919,51 +1921,87 @@ class PlayerController {
 
             // シークバーのタップ/ドラッグ: DPlayer.seek() は video.duration (読み込み済み範囲) で
             // 丸められてしまうため、既知の録画時間のスケールで currentTime を直接設定する
-            const bar_wrap = this.player.container.querySelector('.dplayer-bar-wrap');
+            const bar_wrap = this.player.container.querySelector<HTMLElement>('.dplayer-bar-wrap');
             if (bar_wrap !== null) {
+                bar_wrap.style.touchAction = 'none';
                 bar_wrap.addEventListener('pointerdown', (event) => {
+                    if (event.button !== 0 || this.player === null) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    let last_client_x = (event as PointerEvent).clientX;
+                    const player = this.player;
+                    is_seeking = true;
+                    player.video.pause();
+                    player.container.classList.add('dplayer-seeking');
+                    let last_client_x = event.clientX;
                     const preview = (client_x: number) => {
                         last_client_x = client_x;
                         const rect = bar_wrap.getBoundingClientRect();
-                        if (rect.width <= 0 || this.player === null) return;
-                        const ratio = Math.min(Math.max((client_x - rect.left) / rect.width, 0), 1);
-                        this.player.bar.set('played', ratio, 'width');
-                    };
-                    preview(last_client_x);
-                    const on_move = (move_event: PointerEvent) => {
-                        preview(move_event.clientX);
-                        // プレビューサムネイル位置を既知の録画時間スケールで補正する
-                        if (this.player === null) return;
-                        const rect = bar_wrap.getBoundingClientRect();
-                        const ratio = Math.min(Math.max((move_event.clientX - rect.left) / rect.width, 0), 1);
-                        const tile = usePlayerStore().recorded_program.recorded_video.thumbnail_info?.tile;
-                        const preview_element = this.player.container.querySelector('.dplayer-bar-preview') as HTMLElement | null;
-                        if (tile != null && preview_element !== null) {
-                            const index = Math.floor(ratio * known_duration() / tile.interval_sec);
-                            const column = index % tile.column_count;
-                            const row = Math.floor(index / tile.column_count);
-                            const preview_scale = 180 / tile.tile_width;
-                            preview_element.style.width = '180px';
-                            preview_element.style.height = '101px';
-                            preview_element.style.backgroundSize =
-                                `${tile.image_width * preview_scale}px ${tile.image_height * preview_scale}px`;
-                            preview_element.style.backgroundPosition =
-                                `-${column * 180}px -${row * tile.tile_height * preview_scale}px`;
+                        if (rect.width <= 0 || this.player !== player) return;
+                        const relative_x = client_x - rect.left;
+                        const ratio = Math.min(Math.max(relative_x / rect.width, 0), 1);
+                        const target = ratio * known_duration();
+                        seek_ratio = ratio;
+                        player.bar.set('played', ratio, 'width');
+
+                        // DPlayer の通常イベントは pointerdown の既定動作を止めると発火しないため、プレビューもここで追従させる
+                        const preview_element = player.container.querySelector('.dplayer-bar-preview') as HTMLElement | null;
+                        if (preview_element !== null) {
+                            const preview_width = 180;
+                            const preview_left = Math.min(
+                                Math.max(relative_x - preview_width / 2, -10),
+                                rect.width - (preview_width - 10),
+                            );
+                            preview_element.style.left = `${preview_left}px`;
+                            preview_element.style.display = 'block';
+
+                            const tile = player_store.recorded_program.recorded_video.thumbnail_info?.tile;
+                            if (tile !== null && tile !== undefined) {
+                                const index = Math.min(
+                                    Math.floor(target / tile.interval_sec),
+                                    tile.total_tiles - 1,
+                                );
+                                const column = index % tile.column_count;
+                                const row = Math.floor(index / tile.column_count);
+                                const preview_scale = preview_width / tile.tile_width;
+                                preview_element.style.width = `${preview_width}px`;
+                                preview_element.style.height = '101px';
+                                preview_element.style.backgroundSize =
+                                    `${tile.image_width * preview_scale}px ${tile.image_height * preview_scale}px`;
+                                preview_element.style.backgroundPosition =
+                                    `-${column * preview_width}px -${row * tile.tile_height * preview_scale}px`;
+                            }
+                        }
+
+                        // シーク中の時刻表示も、操作中の位置へ同期する
+                        const bar_time = player.container.querySelector('.dplayer-bar-time') as HTMLElement | null;
+                        if (bar_time !== null) {
+                            bar_time.style.left = `${relative_x - (target >= 3600 ? 27.5 : 22.5)}px`;
+                            bar_time.textContent = format_time(target);
+                            bar_time.classList.remove('hidden');
+                        }
+                        const playback_time = player.container.querySelector('.dplayer-ptime');
+                        if (playback_time !== null) {
+                            playback_time.textContent = format_time(target);
                         }
                     };
+                    preview(last_client_x);
+                    const on_move = (move_event: PointerEvent) => preview(move_event.clientX);
                     const on_up = () => {
                         window.removeEventListener('pointermove', on_move);
                         window.removeEventListener('pointerup', on_up);
                         window.removeEventListener('pointercancel', on_up);
-                        if (this.player === null) return;
+                        is_seeking = false;
+                        player.container.classList.remove('dplayer-seeking');
+                        if (this.player !== player) return;
                         const rect = bar_wrap.getBoundingClientRect();
                         if (rect.width <= 0) return;
                         const ratio = Math.min(Math.max((last_client_x - rect.left) / rect.width, 0), 1);
                         const target = ratio * known_duration();
                         this.seekToAbsolute(target);
+                        if (player.container.classList.contains('dplayer-mobile')) {
+                            const preview_element = player.container.querySelector('.dplayer-bar-preview') as HTMLElement | null;
+                            if (preview_element !== null) preview_element.style.display = 'none';
+                        }
                     };
                     window.addEventListener('pointermove', on_move);
                     window.addEventListener('pointerup', on_up);
