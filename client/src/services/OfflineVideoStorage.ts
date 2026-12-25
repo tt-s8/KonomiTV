@@ -280,6 +280,9 @@ export default class OfflineVideoStorage {
                     if (playlistType === 'secondary-audio') return await this.getSecondaryAudioPlaylistResponse(video, cache);
                     if (playlistType !== 'primary-audio') return new Response('Invalid playlist type.', {status: 422});
                 }
+                if (resourcePath === 'original.ts') {
+                    return await this.getOriginalTSResponse(video, cache, request);
+                }
                 if (requestURL.searchParams.get('audio') === 'secondary' && resourcePath.startsWith('segments/')) {
                     const sourceResponse = await cache.match(requestURL.origin + requestURL.pathname, {ignoreSearch: true});
                     if (sourceResponse === undefined) return new Response('Offline video data was not found.', {status: 404});
@@ -331,6 +334,68 @@ export default class OfflineVideoStorage {
         if (playlistResponse === undefined) return new Response('Offline video data was not found.', {status: 404});
         const playlist = (await playlistResponse.text()).replace(/^(segments\/\d+\.ts)$/gm, '$1?audio=secondary');
         return new Response(playlist, {headers: {'Content-Type': 'application/vnd.apple.mpegurl'}});
+    }
+
+    /** 保存済みオリジナル画質の仮想 TS ファイル URL を返す */
+    static getOriginalURL(video: IOfflineVideo): string {
+        return `${this.getGenerationBaseURL(video.video_id, video.generation_id)}/original.ts`;
+    }
+
+    /**
+     * 保存セグメントを連結した仮想 TS ファイルとして Range リクエストへ応答する
+     * mpegts.js の VOD 再生とシークに必要な Content-Range を返す
+     */
+    private static async getOriginalTSResponse(video: IOfflineVideo, cache: Cache, request: Request): Promise<Response> {
+        const generationBaseURL = this.getGenerationBaseURL(video.video_id, video.generation_id);
+        const totalSize = video.size_bytes;
+        const rangeHeader = request.headers.get('range');
+        let start = 0;
+        let end = totalSize - 1;
+        if (rangeHeader !== null) {
+            const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+            if (match !== null) {
+                if (match[1] !== '') start = Number(match[1]);
+                if (match[2] !== '') end = Math.min(Number(match[2]), totalSize - 1);
+                if (match[1] === '' && match[2] !== '') {
+                    start = Math.max(totalSize - Number(match[2]), 0);
+                    end = totalSize - 1;
+                }
+            }
+        }
+        if (start > end || start >= totalSize) {
+            return new Response(null, {
+                status: 416,
+                headers: {'Content-Range': `bytes */${totalSize}`},
+            });
+        }
+        const chunks: Uint8Array[] = [];
+        let offset = 0;
+        for (let sequence = 0; sequence < video.segment_count; sequence++) {
+            const segmentResponse = await cache.match(`${generationBaseURL}/segments/${sequence}.ts`);
+            if (segmentResponse === undefined) {
+                return new Response('Offline video data was not found.', {status: 404});
+            }
+            const segment = new Uint8Array(await segmentResponse.arrayBuffer());
+            const segmentStart = offset;
+            const segmentEnd = offset + segment.length - 1;
+            offset += segment.length;
+            if (segmentEnd < start) continue;
+            if (segmentStart > end) break;
+            chunks.push(segment.subarray(
+                Math.max(start - segmentStart, 0),
+                Math.min(end - segmentStart + 1, segment.length),
+            ));
+        }
+        const body = new Blob(chunks as BlobPart[], {type: 'video/mp2t'});
+        return new Response(body, {
+            status: rangeHeader !== null ? 206 : 200,
+            headers: {
+                'Content-Type': 'video/mp2t',
+                'Content-Length': String(end - start + 1),
+                'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+                'Accept-Ranges': 'bytes',
+            },
+        });
     }
 
     /** 保存済み動画に付随する画像・JSON の URL を返す */

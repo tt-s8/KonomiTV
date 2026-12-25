@@ -946,6 +946,11 @@ export default class OfflineVideos {
         return OfflineVideoStorage.getPlaylistURL(video);
     }
 
+    /** 保存済みオリジナル画質の仮想 TS ファイル URL を返す */
+    static getOriginalURL(video: IOfflineVideo): string {
+        return OfflineVideoStorage.getOriginalURL(video);
+    }
+
     /**
      * 保存済み動画に付随する画像・JSON の URLを返す。
      * @param video 保存済み動画

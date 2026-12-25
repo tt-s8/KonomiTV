@@ -99,6 +99,7 @@ class PlayerController {
 
     // ビデオ視聴: オリジナル画質の再生時間表示を既知の録画時間へ揃えるインターバルをキャンセルする関数
     private original_duration_interval_timer_cancel: (() => void) | null = null;
+    private original_duration_observer: MutationObserver | null = null;
     private chase_comment_close_sessions: (() => void) | null = null;
 
     // ビデオ視聴: 通信失敗時の保存版への切り替えが重複して走っているか
@@ -504,11 +505,16 @@ class PlayerController {
                     if (player_store.is_offline_playback === true && player_store.offline_video !== null) {
                         const offlineQualityName = `オフライン保存 (${OfflineVideos.formatQualityLabel(player_store.offline_video.quality)})`;
                         const tileInfo = player_store.recorded_program.recorded_video.thumbnail_info?.tile ?? null;
+                        // オリジナル画質 (HEVC) は hls.js が TS 内の H.265 を扱えないため、
+                        // 保存セグメントを連結した仮想 TS ファイルを mpegts.js で再生する
+                        const is_offline_original = player_store.offline_video.quality === 'original';
                         return {
                             quality: [{
                                 name: offlineQualityName,
-                                type: 'hls',
-                                url: OfflineVideos.getPlaylistURL(player_store.offline_video),
+                                type: is_offline_original === true ? 'mpegts' : 'hls',
+                                url: is_offline_original === true
+                                    ? OfflineVideos.getOriginalURL(player_store.offline_video)
+                                    : OfflineVideos.getPlaylistURL(player_store.offline_video),
                             }],
                             defaultQuality: offlineQualityName,
                             thumbnails: tileInfo !== null ? {
@@ -1310,8 +1316,9 @@ class PlayerController {
                 if (this.player.type === 'mpeg2toh264' || this.player.type === 'mpegts') {
                     const retry_initial_seek = () => {
                         if (this.player === null || this.destroyed === true) return;
-                        if (Math.abs(this.player.video.currentTime - seek_seconds) > 2) {
+                        if (this.player.video.currentTime < seek_seconds - 2) {
                             this.player.seek(seek_seconds);
+                            this.player.hideNotice();
                             const rate = options.playback_rate ?? this.player.user.get('speed');
                             if (rate > 0) this.player.speed(rate);
                         }
@@ -1737,6 +1744,19 @@ class PlayerController {
             this.player.on('timeupdate', update_duration_display);
             this.player.on('progress', update_duration_display);
             this.player.on('seeked', update_duration_display);
+            this.player.on('seeking', update_duration_display);
+            // DPlayer がシーク操作の瞬間に video.duration スケールで書き換えた表示を、描画前に即座に戻す
+            const dtime_element = this.player.container.querySelector('.dplayer-dtime');
+            if (dtime_element !== null) {
+                const observer = new MutationObserver(() => {
+                    const duration = known_duration();
+                    if (duration > 0 && dtime_element.textContent !== format_time(duration)) {
+                        dtime_element.textContent = format_time(duration);
+                    }
+                });
+                observer.observe(dtime_element, {childList: true, characterData: true, subtree: true});
+                this.original_duration_observer = observer;
+            }
 
             // シークバーのクリック/ドラッグも既知の録画時間のスケールでシークする
             // DPlayer 標準の処理は video.duration (読み込み済み範囲) のスケールでシークしてしまうため横取りする
@@ -2952,6 +2972,10 @@ class PlayerController {
         if (this.original_duration_interval_timer_cancel !== null) {
             this.original_duration_interval_timer_cancel();
             this.original_duration_interval_timer_cancel = null;
+        }
+        if (this.original_duration_observer !== null) {
+            this.original_duration_observer.disconnect();
+            this.original_duration_observer = null;
         }
         if (this.chase_comment_close_sessions !== null) {
             this.chase_comment_close_sessions();
