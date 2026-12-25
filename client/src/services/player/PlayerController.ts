@@ -1714,19 +1714,40 @@ class PlayerController {
                 if (dtime !== null) dtime.textContent = format_time(duration);
                 const ptime = this.player.container.querySelector('.dplayer-ptime');
                 if (ptime !== null) ptime.textContent = format_time(this.player.video.currentTime);
-                this.player.bar.set('played', Math.min(this.player.video.currentTime / duration, 1), 'width');
+                const played_ratio = Math.min(this.player.video.currentTime / duration, 1);
+                const played_element = this.player.container.querySelector('.dplayer-played') as HTMLElement | null;
+                if (played_element === null || Math.abs(parseFloat(played_element.style.width) / 100 - played_ratio) > 0.001) {
+                    this.player.bar.set('played', played_ratio, 'width');
+                }
                 // チャプターマーカーも既知の録画時間のスケールへ揃える
                 // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
-                const highlight_elements = this.player.container.querySelectorAll('.dplayer-highlight');
-                highlight_elements.forEach((element, index) => {
-                    const time = this.chapter_boundaries[index];
-                    if (time !== undefined) {
-                        (element as HTMLElement).style.left = `${Math.min(time / duration, 1) * 100}%`;
+                const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
+                if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
+                    let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
+                    if (marker_elements.length !== this.chapter_boundaries.length) {
+                        marker_elements.forEach((element) => element.remove());
+                        for (const time of this.chapter_boundaries) {
+                            const marker = document.createElement('div');
+                            marker.classList.add('konomitv-chapter-marker');
+                            marker.style.cssText = 'position:absolute;top:50%;width:6px;height:10px;border-radius:3px;' +
+                                'background-color:#fff;transform:translate(-50%,-50%);z-index:12;pointer-events:none;';
+                            marker.dataset.time = String(time);
+                            bar_wrap_element.appendChild(marker);
+                        }
+                        marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
                     }
-                });
+                    marker_elements.forEach((element) => {
+                        const time = Number((element as HTMLElement).dataset.time);
+                        (element as HTMLElement).style.left = `${Math.min(time / duration, 1) * 100}%`;
+                    });
+                }
                 if (this.player.video.buffered.length > 0) {
                     const buffered_end = this.player.video.buffered.end(this.player.video.buffered.length - 1);
-                    this.player.bar.set('loaded', Math.min(buffered_end / duration, 1), 'width');
+                    const loaded_ratio = Math.min(buffered_end / duration, 1);
+                    const loaded_element = this.player.container.querySelector('.dplayer-loaded') as HTMLElement | null;
+                    if (loaded_element === null || Math.abs(parseFloat(loaded_element.style.width) / 100 - loaded_ratio) > 0.001) {
+                        this.player.bar.set('loaded', loaded_ratio, 'width');
+                    }
                 }
             };
             update_duration_display();
@@ -1746,8 +1767,16 @@ class PlayerController {
                     if (duration > 0 && dtime_element.textContent !== format_time(duration)) {
                         dtime_element.textContent = format_time(duration);
                     }
+                    update_duration_display();
                 });
                 observer.observe(dtime_element, {childList: true, characterData: true, subtree: true});
+                // 再生バーも DPlayer の書き換えを描画前に戻す (10秒スキップ時のチラつき対策)
+                for (const selector of ['.dplayer-played', '.dplayer-loaded']) {
+                    const bar_element = this.player.container.querySelector(selector);
+                    if (bar_element !== null) {
+                        observer.observe(bar_element, {attributes: true, attributeFilter: ['style']});
+                    }
+                }
                 this.original_duration_observer = observer;
             }
 
