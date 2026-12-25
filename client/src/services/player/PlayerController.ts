@@ -1714,7 +1714,7 @@ class PlayerController {
             const style = document.createElement('style');
             style.classList.add('konomitv-marker-style');
             style.textContent = '.dplayer-highlight { width: 8px !important; height: 8px !important; ' +
-                'border-radius: 50% !important; top: 50% !important; transform: translate(-50%, -50%) !important; z-index: 20 !important; display: block !important; }';
+                'border-radius: 50% !important; top: 11.5px !important; transform: translate(-50%, -50%) !important; z-index: 20 !important; display: block !important; }';
             this.player.container.appendChild(style);
         }
 
@@ -1780,7 +1780,7 @@ class PlayerController {
                         for (const time of this.chapter_boundaries) {
                             const marker = document.createElement('div');
                             marker.classList.add('konomitv-chapter-marker');
-                            marker.style.cssText = 'position:absolute;top:50%;width:6px;height:6px;border-radius:50%;' +
+                            marker.style.cssText = 'position:absolute;top:11.5px;width:6px;height:6px;border-radius:50%;' +
                                 'background-color:#fff;transform:translate(-50%,-50%);z-index:20;pointer-events:none;';
                             marker.dataset.time = String(time);
                             bar_wrap_element.appendChild(marker);
@@ -1869,7 +1869,22 @@ class PlayerController {
                         this.player.bar.set('played', ratio, 'width');
                     };
                     preview(last_client_x);
-                    const on_move = (move_event: PointerEvent) => preview(move_event.clientX);
+                    const on_move = (move_event: PointerEvent) => {
+                        preview(move_event.clientX);
+                        // プレビューサムネイル位置を既知の録画時間スケールで補正する
+                        if (this.player === null) return;
+                        const rect = bar_wrap.getBoundingClientRect();
+                        const ratio = Math.min(Math.max((move_event.clientX - rect.left) / rect.width, 0), 1);
+                        const tile = usePlayerStore().recorded_program.recorded_video.thumbnail_info?.tile;
+                        const preview_element = this.player.container.querySelector('.dplayer-preview') as HTMLElement | null;
+                        if (tile != null && preview_element !== null) {
+                            const index = Math.floor(ratio * known_duration() / tile.interval_sec);
+                            const column = index % tile.column_count;
+                            const row = Math.floor(index / tile.column_count);
+                            preview_element.style.backgroundPosition =
+                                `-${column * tile.tile_width}px -${row * tile.tile_height}px`;
+                        }
+                    };
                     const on_up = () => {
                         window.removeEventListener('pointermove', on_move);
                         window.removeEventListener('pointerup', on_up);
@@ -1886,10 +1901,18 @@ class PlayerController {
                             this.player.video.currentTime = target - original_start;
                             this.player.play();
                             update_duration_display();
-                        } else {
+                        } else if (this.player !== null) {
+                            const recorded_video = usePlayerStore().recorded_program.recorded_video;
+                            const start_byte = recorded_video.duration > 0
+                                ? Math.floor(recorded_video.file_size * target / recorded_video.duration) : 0;
                             const url = new URL(window.location.href);
                             url.searchParams.set('original_start', String(Math.floor(target)));
-                            window.location.href = url.toString();
+                            window.history.replaceState(null, '', url.toString());
+                            this.player.switchVideo({
+                                url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_byte=${start_byte}`,
+                                type: this.player.type,
+                            });
+                            this.player.play();
                         }
                     };
                     window.addEventListener('pointermove', on_move);
