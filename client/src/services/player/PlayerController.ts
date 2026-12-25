@@ -1315,7 +1315,51 @@ class PlayerController {
                     // 画質切り替え前の再生位置を hls.js の startPosition に指定して、無駄な HLS セグメントの取得を抑止する
                     dplayer_instance.options.pluginOptions.hls.startPosition = dplayer_instance.video.currentTime;
                 }
-                originalSwitchQuality(index);
+
+                // DPlayer は新しい画質の読み込み直後に、旧動画の再生位置を video.currentTime へ直接設定する
+                // 数十分先の位置を MPEG-TS の MSE に直接シークすると黒画面になるため、先にサーバー側でオフセットする
+                const use_offset_original_playback = target_quality?.type === 'mpegts' &&
+                    player_store.recorded_program.recorded_video.status === 'Recorded';
+                if (use_offset_original_playback === true && target_quality !== undefined) {
+                    const url_params = new URLSearchParams(window.location.search);
+                    const original_start = Number(url_params.get('original_start') ?? 0);
+                    const current_playback_position = dplayer_instance.type === 'mpegts' ||
+                        dplayer_instance.type === 'mpeg2toh264'
+                        ? original_start + dplayer_instance.video.currentTime
+                        : dplayer_instance.video.currentTime;
+                    const start_seconds = Math.max(Math.floor(current_playback_position), 0);
+
+                    const original_url = new URL(target_quality.url, window.location.origin);
+                    if (start_seconds > 0) {
+                        original_url.searchParams.set('start_seconds', String(start_seconds));
+                    } else {
+                        original_url.searchParams.delete('start_seconds');
+                    }
+                    target_quality.url = original_url.toString();
+
+                    const current_url = new URL(window.location.href);
+                    current_url.searchParams.set('original_start', String(start_seconds));
+                    window.history.replaceState(null, '', current_url.toString());
+
+                    // オフセット済みの動画は再生位置 0 から始まるため、DPlayer の初回シークだけを 0 として扱う
+                    const original_seek = dplayer_instance.seek;
+                    let skip_initial_seek = true;
+                    dplayer_instance.seek = (time, hide_notice) => {
+                        if (skip_initial_seek === true) {
+                            skip_initial_seek = false;
+                            dplayer_instance.prevVideoCurrentTime = 0;
+                            return;
+                        }
+                        original_seek.call(dplayer_instance, time, hide_notice);
+                    };
+                    try {
+                        originalSwitchQuality(index);
+                    } finally {
+                        dplayer_instance.seek = original_seek;
+                    }
+                } else {
+                    originalSwitchQuality(index);
+                }
 
                 // MSE は AAC のサンプル境界に合わせてシーク位置をわずかに補正する場合がある
                 // DPlayer の画質切り替え完了判定が同じ位置へ戻し続けないよう、50ms 以内の補正値を現在位置として確定する
