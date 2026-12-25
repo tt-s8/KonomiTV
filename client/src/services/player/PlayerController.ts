@@ -415,7 +415,8 @@ class PlayerController {
             // 再生速度の設定 (x1.1 を追加)
             playbackSpeed: [0.25, 0.5, 0.75, 1, 1.1, 1.25, 1.5, 1.75, 2],
             // シークバー上のハイライトマーカー（CM区間など）
-            highlight: highlights.length > 0 ? highlights : undefined,
+            // マーカーは自前描画するため DPlayer の highlight は使わない (二重表示防止)
+            highlight: undefined,
 
             // 動画の設定
             video: (() => {
@@ -1667,6 +1668,22 @@ class PlayerController {
         // ライブ視聴: 再生停止状態かつ現在の再生位置からバッファが 30 秒以上離れていないかを 60 秒おきに監視し、そうなっていたら強制的にシークする
         // mpegts.js の仕様上、MSE 側に未再生のバッファが貯まり過ぎると新規に SourceBuffer が追加できなくなるため、強制的に接続が切断されてしまう
         // 再生停止状態でも定期的にシークすることで、バッファが貯まりすぎないように調節する
+        // ビデオ視聴 (HLS): チャプターマーカーを自前描画する
+        if (this.playback_mode === 'Video' && this.player.type === 'hls' && this.chapter_boundaries.length > 0) {
+            const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
+            const duration = player_store.recorded_program.recorded_video.duration;
+            if (bar_wrap_element !== null && duration > 0) {
+                for (const time of this.chapter_boundaries) {
+                    const marker = document.createElement('div');
+                    marker.classList.add('konomitv-chapter-marker');
+                    marker.style.cssText = 'position:absolute;top:50%;width:6px;height:10px;border-radius:3px;' +
+                        'background-color:#fff;transform:translate(-50%,-50%);z-index:12;pointer-events:none;';
+                    marker.style.left = `${Math.min(time / duration, 1) * 100}%`;
+                    bar_wrap_element.appendChild(marker);
+                }
+            }
+        }
+
         if (this.playback_mode === 'Live') {
             this.live_force_seek_interval_timer_cancel = Utils.setIntervalInWorker(() => {
                 if (this.player === null) return;
@@ -1730,13 +1747,6 @@ class PlayerController {
                 }
                 // チャプターマーカーも既知の録画時間のスケールへ揃える
                 // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
-                // DPlayer 標準マーカーは durationchange のたびに再生成されるため、CSS で常に隠す
-                if (this.player.container.querySelector('.konomitv-hide-highlight') === null) {
-                    const style = document.createElement('style');
-                    style.classList.add('konomitv-hide-highlight');
-                    style.textContent = '.dplayer-highlight { display: none !important; }';
-                    this.player.container.appendChild(style);
-                }
                 const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
                 if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
                     let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
