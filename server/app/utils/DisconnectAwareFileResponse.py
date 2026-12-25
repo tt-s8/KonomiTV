@@ -175,6 +175,47 @@ class DisconnectAwareFileResponse(FileResponse):
 
         # ASGI 2.4 以降ではサーバーが切断後の送信を例外にするため、標準の処理を利用する
         # HEAD とサーバーへファイル送信を委譲する経路、および HTTP 以外の応答も標準の処理に任せる
+        # オフセット配信は Range を仮想ファイル基準で自前処理する
+        if self.file_offset > 0 and self.file_size is not None and scope['type'] == 'http':
+            headers = dict(scope.get('headers', []))
+            range_header = headers.get(b'range', b'').decode('latin-1')
+            start, end = 0, self.file_size - 1
+            status_code = 200
+            if range_header.startswith('bytes='):
+                range_value = range_header[6:].split(',')[0].strip()
+                if '-' in range_value:
+                    start_str, end_str = range_value.split('-', 1)
+                    if start_str != '':
+                        start = int(start_str)
+                    if end_str != '':
+                        end = min(int(end_str), self.file_size - 1)
+                    status_code = 206
+            length = max(end - start + 1, 0)
+            response_headers = [
+                (b'content-type', (self.media_type or 'application/octet-stream').encode('latin-1')),
+                (b'content-length', str(length).encode('latin-1')),
+                (b'accept-ranges', b'bytes'),
+            ]
+            if status_code == 206:
+                response_headers.append(
+                    (b'content-range', f'bytes {start}-{end}/{self.file_size}'.encode('latin-1')))
+            await send({'type': 'http.response.start', 'status': status_code, 'headers': response_headers})
+            if scope['method'].upper() == 'HEAD':
+                await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+                return
+            async with self._open_file() as file:
+                await file.seek(self.file_offset + start)
+                remaining = length
+                while remaining > 0:
+                    chunk = await file.read(min(self.chunk_size, remaining))
+                    if len(chunk) == 0:
+                        break
+                    remaining -= len(chunk)
+                    await send({'type': 'http.response.body', 'body': chunk, 'more_body': remaining > 0})
+                if remaining > 0:
+                    await send({'type': 'http.response.body', 'body': b'', 'more_body': False})
+            return
+
         spec_version = tuple(map(int, scope.get('asgi', {}).get('spec_version', '2.0').split('.')))
         if (scope['type'] != 'http' or scope['method'].upper() == 'HEAD' or spec_version >= (2, 4)
             or ('http.response.pathsend' in scope.get('extensions', {}) and b'range' not in dict(scope['headers']))):

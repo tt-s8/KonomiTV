@@ -1911,7 +1911,7 @@ class PlayerController {
                         const rect = bar_wrap.getBoundingClientRect();
                         const ratio = Math.min(Math.max((move_event.clientX - rect.left) / rect.width, 0), 1);
                         const tile = usePlayerStore().recorded_program.recorded_video.thumbnail_info?.tile;
-                        const preview_element = this.player.container.querySelector('.dplayer-preview') as HTMLElement | null;
+                        const preview_element = this.player.container.querySelector('.dplayer-bar-preview') as HTMLElement | null;
                         if (tile != null && preview_element !== null) {
                             const index = Math.floor(ratio * known_duration() / tile.interval_sec);
                             const column = index % tile.column_count;
