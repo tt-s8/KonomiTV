@@ -1331,6 +1331,12 @@ class PlayerController {
                 } else {
                     this.player.video.addEventListener('loadedmetadata', apply_initial_seek, {once: true});
                 }
+                // mpegts.js が読み込み完了時に位置を先頭へ戻してしまった場合だけ、1回だけ初回シークをやり直す
+                this.player.video.addEventListener('canplay', () => {
+                    if (this.player !== null && seek_seconds > 2 && this.player.video.currentTime < 1) {
+                        apply_initial_seek();
+                    }
+                }, {once: true});
             } else {
                 apply_initial_seek();
             }
@@ -1724,6 +1730,9 @@ class PlayerController {
                 }
                 // チャプターマーカーも既知の録画時間のスケールへ揃える
                 // DPlayer は初期化時点の video.duration (読み込み済み範囲) で配置するため、そのままだと画面外へ出てしまう
+                this.player.container.querySelectorAll('.dplayer-highlight').forEach((element) => {
+                    (element as HTMLElement).style.display = 'none';
+                });
                 const bar_wrap_element = this.player.container.querySelector('.dplayer-bar-wrap');
                 if (bar_wrap_element !== null && this.chapter_boundaries.length > 0) {
                     let marker_elements = bar_wrap_element.querySelectorAll('.konomitv-chapter-marker');
