@@ -1832,19 +1832,19 @@ class PlayerController {
             // DPlayer 標準の処理は video.duration (読み込み済み範囲) のスケールでシークしてしまうため横取りする
             const bar_wrap = this.player.container.querySelector('.dplayer-bar-wrap');
             if (bar_wrap !== null) {
-                const seek_from_event = (event: MouseEvent) => {
+                const seek_from_client_x = (client_x: number) => {
                     if (this.player === null) return;
                     const rect = bar_wrap.getBoundingClientRect();
                     if (rect.width <= 0) return;
-                    const ratio = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+                    const ratio = Math.min(Math.max((client_x - rect.left) / rect.width, 0), 1);
                     this.player.seek(ratio * known_duration());
                     update_duration_display();
                 };
                 bar_wrap.addEventListener('mousedown', (event) => {
                     event.preventDefault();
                     event.stopPropagation();
-                    seek_from_event(event as MouseEvent);
-                    const on_mousemove = (move_event: MouseEvent) => seek_from_event(move_event);
+                    seek_from_client_x((event as MouseEvent).clientX);
+                    const on_mousemove = (move_event: MouseEvent) => seek_from_client_x(move_event.clientX);
                     const on_mouseup = () => {
                         window.removeEventListener('mousemove', on_mousemove);
                         window.removeEventListener('mouseup', on_mouseup);
@@ -1852,6 +1852,25 @@ class PlayerController {
                     window.addEventListener('mousemove', on_mousemove);
                     window.addEventListener('mouseup', on_mouseup);
                 }, true);
+                bar_wrap.addEventListener('touchstart', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const touch = (event as TouchEvent).touches[0];
+                    if (touch !== undefined) seek_from_client_x(touch.clientX);
+                    const on_touchmove = (move_event: TouchEvent) => {
+                        move_event.preventDefault();
+                        const move_touch = move_event.touches[0];
+                        if (move_touch !== undefined) seek_from_client_x(move_touch.clientX);
+                    };
+                    const on_touchend = () => {
+                        window.removeEventListener('touchmove', on_touchmove);
+                        window.removeEventListener('touchend', on_touchend);
+                        window.removeEventListener('touchcancel', on_touchend);
+                    };
+                    window.addEventListener('touchmove', on_touchmove, {passive: false});
+                    window.addEventListener('touchend', on_touchend);
+                    window.addEventListener('touchcancel', on_touchend);
+                }, {capture: true, passive: false});
             }
 
             // 追いかけ再生中は保存済み末尾が伸びていくため、定期的に最新の録画時間を取り直して表示へ反映する
