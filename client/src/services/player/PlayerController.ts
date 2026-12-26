@@ -1875,20 +1875,46 @@ class PlayerController {
         const video = player.video;
         if (this.original_subtitle_seek_videos.has(video) === false) {
             this.original_subtitle_seek_videos.add(video);
-            video.addEventListener('seeked', () => {
-                window.requestAnimationFrame(() => {
-                    if (this.player !== player || player.video !== video ||
-                        player.plugins.mpegts !== mpegts_player) {
-                        return;
+            let needs_subtitle_refresh = false;
+            let subtitle_refresh_attempts = 0;
+            const refresh_active_subtitle = () => {
+                if (needs_subtitle_refresh === false ||
+                    this.player !== player || player.video !== video) {
+                    return;
+                }
+                let has_active_subtitle = false;
+                for (let index = 0; index < video.textTracks.length; index++) {
+                    const track = video.textTracks[index];
+                    if (track.kind !== 'metadata' || track.label.startsWith('ARIB B24 Japanese') === false) {
+                        continue;
                     }
-                    for (let index = 0; index < video.textTracks.length; index++) {
-                        const track = video.textTracks[index];
-                        if (track.kind === 'metadata' && track.label.startsWith('ARIB B24 Japanese')) {
-                            track.dispatchEvent(new Event('cuechange'));
+                    const active_cues = track.activeCues;
+                    if (active_cues !== null) {
+                        for (let cue_index = 0; cue_index < active_cues.length; cue_index++) {
+                            const cue = active_cues[cue_index];
+                            if (cue.startTime <= video.currentTime && video.currentTime <= cue.endTime) {
+                                has_active_subtitle = true;
+                                break;
+                            }
                         }
                     }
+                    track.dispatchEvent(new Event('cuechange'));
+                }
+                subtitle_refresh_attempts++;
+                if (has_active_subtitle === true || subtitle_refresh_attempts >= 5) {
+                    needs_subtitle_refresh = false;
+                }
+            };
+            video.addEventListener('seeking', () => {
+                needs_subtitle_refresh = true;
+                subtitle_refresh_attempts = 0;
+            });
+            video.addEventListener('seeked', () => {
+                window.requestAnimationFrame(() => {
+                    refresh_active_subtitle();
                 });
             });
+            video.addEventListener('timeupdate', refresh_active_subtitle);
         }
 
         mpegts_player.on(mpegts.Events.PES_PRIVATE_DATA_ARRIVED, (data) => {
@@ -2108,6 +2134,19 @@ class PlayerController {
             if (bar_wrap !== null) {
                 const default_touch_action = bar_wrap.style.touchAction;
                 bar_wrap.style.touchAction = is_original_playback() === true ? 'none' : default_touch_action;
+                bar_wrap.addEventListener('mousemove', (event) => {
+                    if (is_original_playback() === false || is_seeking === true) return;
+                    const rect = bar_wrap.getBoundingClientRect();
+                    if (rect.width <= 0) return;
+                    const relative_x = event.clientX - rect.left;
+                    if (relative_x < 0 || relative_x > rect.width) return;
+                    const target = relative_x / rect.width * known_duration();
+                    const bar_time = this.player?.container.querySelector<HTMLElement>('.dplayer-bar-time');
+                    if (bar_time !== null && bar_time !== undefined) {
+                        bar_time.style.left = `${relative_x - (target >= 3600 ? 27.5 : 22.5)}px`;
+                        bar_time.textContent = format_time(target);
+                    }
+                });
                 this.player.on('quality_end', () => {
                     update_duration_display();
                     bar_wrap.style.touchAction =
