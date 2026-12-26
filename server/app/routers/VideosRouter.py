@@ -1318,8 +1318,11 @@ async def VideoJikkyoCommentsAPI(
                 recording_end_time,
             )
         if since is not None:
+            # 取得元は整数秒の fetch_start_time を基準に時刻を返すため、録画開始からの整数秒差で戻す
+            # since をそのまま加えると、小数秒分だけ同じコメントの時刻が取得ごとにずれる
+            fetch_start_offset = int(fetch_start_time.timestamp()) - int(recording_start_time.timestamp())
             for comment in jikkyo_comments.comments:
-                comment.time += since
+                comment.time += fetch_start_offset
         # 取得済み範囲の終端 (録画開始時刻からの相対秒数) を返し、次回の差分取得の開始位置に使えるようにする
         jikkyo_comments.fetched_until_time = (recording_end_time - recording_start_time).total_seconds()
         jikkyo_comments.jikkyo_channel_id = jikkyo_client.jikkyo_id
