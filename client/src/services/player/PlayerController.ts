@@ -638,6 +638,7 @@ class PlayerController {
                             thumbnails: tileInfo !== null ? {
                                 url: OfflineVideos.getAssetURL(player_store.offline_video, 'thumbnail-tiled.webp'),
                                 interval: tileInfo.interval_sec,
+                                totalCount: tileInfo.total_tiles,
                                 width: tileInfo.tile_width,
                                 height: tileInfo.tile_height,
                                 columnCount: tileInfo.column_count,
@@ -732,6 +733,7 @@ class PlayerController {
                         thumbnails: recorded_video.status === 'Recording' ? undefined : tile_info !== null ? {
                             url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
                             interval: tile_info.interval_sec,
+                            totalCount: tile_info.total_tiles,
                             width: tile_info.tile_width,
                             height: tile_info.tile_height,
                             columnCount: tile_info.column_count,
