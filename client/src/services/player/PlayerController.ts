@@ -637,7 +637,6 @@ class PlayerController {
                             defaultQuality: offlineQualityName,
                             thumbnails: tileInfo !== null ? {
                                 url: OfflineVideos.getAssetURL(player_store.offline_video, 'thumbnail-tiled.webp'),
-                                interval: tileInfo.interval_sec,
                                 totalCount: tileInfo.total_tiles,
                                 width: tileInfo.tile_width,
                                 height: tileInfo.tile_height,
@@ -732,14 +731,13 @@ class PlayerController {
                         // 録画中はシークバー用サムネイルがまだ生成されていないため、デフォルト画像をタイルとして表示しない
                         thumbnails: recorded_video.status === 'Recording' ? undefined : tile_info !== null ? {
                             url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
-                            interval: tile_info.interval_sec,
                             totalCount: tile_info.total_tiles,
                             width: tile_info.tile_width,
                             height: tile_info.tile_height,
                             columnCount: tile_info.column_count,
                         } : {
                             url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
-                            interval: (() => {
+                            totalCount: (() => {
                                 // 以下のロジックは server/app/metadata/ThumbnailGenerator.py の旧仕様と同一
                                 // 録画番組の長さ (分単位で切り捨て)
                                 const duration_min = Math.floor(player_store.recorded_program.recorded_video.duration / 60);
@@ -749,17 +747,23 @@ class PlayerController {
                                 const BASE_INTERVAL_SEC = 5.0;
                                 // 最大間隔 (30秒)
                                 const MAX_INTERVAL_SEC = 30.0;
+                                let interval: number;
                                 // 30分以下は一律5秒間隔
                                 if (duration_min <= BASE_DURATION_MIN) {
-                                    return BASE_INTERVAL_SEC;
+                                    interval = BASE_INTERVAL_SEC;
+                                } else {
+                                    // 30分超の場合は対数関数的に増加を抑制
+                                    // duration_ratio = 2 (1時間) の時に、increase_ratio が約1.5になるように調整
+                                    const duration_ratio = duration_min / BASE_DURATION_MIN;
+                                    // log(1 + x) の代わりに log(1 + x/2) を使うことで、1時間の時に1.5倍程度になるよう調整
+                                    interval = Math.min(
+                                        MAX_INTERVAL_SEC,
+                                        BASE_INTERVAL_SEC * duration_ratio / Math.log2(1 + duration_ratio/2)
+                                    );
                                 }
-                                // 30分超の場合は対数関数的に増加を抑制
-                                // duration_ratio = 2 (1時間) の時に、increase_ratio が約1.5になるように調整
-                                const duration_ratio = duration_min / BASE_DURATION_MIN;
-                                // log(1 + x) の代わりに log(1 + x/2) を使うことで、1時間の時に1.5倍程度になるよう調整
-                                return Math.min(
-                                    MAX_INTERVAL_SEC,
-                                    BASE_INTERVAL_SEC * duration_ratio / Math.log2(1 + duration_ratio/2)
+                                return Math.max(
+                                    1,
+                                    Math.ceil(player_store.recorded_program.recorded_video.duration / interval),
                                 );
                             })(),
                             width: 480,  // サムネイルの幅
@@ -1948,10 +1952,11 @@ class PlayerController {
             this.player.container.appendChild(style);
         }
 
-        // ビデオ視聴 (オリジナル画質): mpegts.js / mpeg2toh264 は読み込み済み範囲までしか
-        // video.duration が伸びず、再生時間表示とシークバーが再生に伴って増え続けてしまう
-        // サーバー側で既知の録画時間 (追いかけ再生時は保存済み末尾 - 安全余裕) を正として表示を揃える
-        if (this.playback_mode === 'Video' && (this.player.type === 'mpegts' || this.player.type === 'mpeg2toh264')) {
+        // オリジナル画質は読み込み範囲に応じて video.duration が変化するため、
+        // 画質切り替え後も録画全体の時間を基準に再生時間とシークバーを表示する
+        if (this.playback_mode === 'Video') {
+            const is_original_playback = (): boolean => this.player !== null &&
+                (this.player.type === 'mpegts' || this.player.type === 'mpeg2toh264');
             const known_duration = (): number => {
                 const video = player_store.recorded_program.recorded_video;
                 return video.status === 'Recording' ? Math.max(video.duration - 12, 0) : video.duration;
@@ -1968,7 +1973,7 @@ class PlayerController {
                 return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
             };
             const update_duration_display = () => {
-                if (this.player === null) return;
+                if (this.player === null || is_original_playback() === false) return;
                 if (new URLSearchParams(window.location.search).has('debug') === true) {
                     let debug_element = this.player.container.querySelector('.konomitv-debug') as HTMLElement | null;
                     if (debug_element === null) {
@@ -2037,7 +2042,7 @@ class PlayerController {
                 }
                 if (this.player.video.buffered.length > 0) {
                     const buffered_end = this.player.video.buffered.end(this.player.video.buffered.length - 1);
-                    const loaded_ratio = Math.min(buffered_end / duration, 1);
+                    const loaded_ratio = Math.min((original_start + buffered_end) / duration, 1);
                     const loaded_element = this.player.container.querySelector('.dplayer-loaded') as HTMLElement | null;
                     if (loaded_element === null || Math.abs(parseFloat(loaded_element.style.width) / 100 - loaded_ratio) > 0.001) {
                         this.player.bar.set('loaded', loaded_ratio, 'width');
@@ -2057,6 +2062,7 @@ class PlayerController {
             const dtime_element = this.player.container.querySelector('.dplayer-dtime');
             if (dtime_element !== null) {
                 const observer = new MutationObserver(() => {
+                    if (is_original_playback() === false) return;
                     const duration = known_duration();
                     if (duration > 0 && dtime_element.textContent !== format_time(duration)) {
                         dtime_element.textContent = format_time(duration);
@@ -2100,9 +2106,15 @@ class PlayerController {
             // 丸められてしまうため、既知の録画時間のスケールで currentTime を直接設定する
             const bar_wrap = this.player.container.querySelector<HTMLElement>('.dplayer-bar-wrap');
             if (bar_wrap !== null) {
-                bar_wrap.style.touchAction = 'none';
+                const default_touch_action = bar_wrap.style.touchAction;
+                bar_wrap.style.touchAction = is_original_playback() === true ? 'none' : default_touch_action;
+                this.player.on('quality_end', () => {
+                    update_duration_display();
+                    bar_wrap.style.touchAction =
+                        is_original_playback() === true ? 'none' : default_touch_action;
+                });
                 bar_wrap.addEventListener('pointerdown', (event) => {
-                    if (event.button !== 0 || this.player === null) return;
+                    if (event.button !== 0 || this.player === null || is_original_playback() === false) return;
                     event.preventDefault();
                     event.stopPropagation();
                     const player = this.player;
