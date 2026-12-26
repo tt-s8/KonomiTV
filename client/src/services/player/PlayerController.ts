@@ -1158,10 +1158,13 @@ class PlayerController {
                             (this.playback_mode === 'Video' &&
                              player_store.recorded_program.recorded_video.video_codec === 'H.265')) &&
                             is_hevc_video_supported_in_worker === false) ? false : true,
-                        // 再生開始まで 2048KB のバッファを貯める (?)
-                        // あまり大きくしすぎてもどうも効果がないようだが、小さくしたり無効化すると特に Safari で不安定になる
+                        // HEVC オリジナル再生は字幕 PES の解析開始を早めるため、初期バッファを 256KB に抑える
+                        // それ以外は再生開始時の安定性を優先し、初期バッファを 2048KB にする
                         enableStashBuffer: true,
-                        stashInitialSize: Math.floor(2048 * 1024),
+                        stashInitialSize: this.playback_mode === 'Video' &&
+                            player_store.recorded_program.recorded_video.container_format === 'MPEG-TS' &&
+                            player_store.recorded_program.recorded_video.video_codec === 'H.265'
+                            ? 256 * 1024 : Math.floor(2048 * 1024),
                         // HTMLMediaElement の内部バッファによるライブストリームの遅延を追跡する
                         // liveBufferLatencyChasing と異なり、いきなり再生時間をスキップするのではなく、
                         // 再生速度を少しだけ上げることで再生を途切れさせることなく遅延を追跡する
