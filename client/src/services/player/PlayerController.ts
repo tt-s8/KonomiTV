@@ -844,9 +844,9 @@ class PlayerController {
                                 : initial_comments.fetched_until_time!;
                             let next_comment_id = initial_comments.comments.length;
 
-                            // 過去ログ API と NX-Jikkyo 先行取得の両方から同じコメントが届くため、投稿時刻・投稿者・本文で重複を除く
+                            // NicojCatch の vpos と NX-Jikkyo の date_usec では小数秒が異なるため、秒単位で同じコメントを照合する
                             const comment_key = (epoch: number, author: string, text: string): string =>
-                                `${epoch.toFixed(6)}|${author.replace('nicolive:', '')}|${text}`;
+                                `${Math.floor(epoch)}|${author.replace('nicolive:', '')}|${text}`;
                             const known_comment_keys = new Set(initial_comments.comments.map((comment) =>
                                 comment_key(recording_start_epoch + comment.time, comment.author, comment.text)));
 
