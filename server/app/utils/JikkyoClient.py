@@ -622,8 +622,7 @@ class JikkyoClient:
             return comments
 
         comments = await asyncio.to_thread(read_local_comments)
-        if len(comments) == 0:
-            return None
+        # ログフォルダ設定時は、コメント0件でもAPIへフォールバックしない (重複防止)
         return schemas.JikkyoComments(
             is_success = True,
             comments = comments,
