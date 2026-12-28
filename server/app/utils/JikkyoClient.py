@@ -628,6 +628,7 @@ class JikkyoClient:
             is_success = True,
             comments = comments,
             detail = 'ローカルの実況コメントログを取得しました。',
+            is_local_log = True,
         )
 
 

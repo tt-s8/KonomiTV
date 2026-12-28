@@ -212,6 +212,7 @@ export interface IJikkyoComments {
     detail: string;
     fetched_until_time: number | null;
     jikkyo_channel_id: string | null;
+    is_local_log?: boolean;
 }
 
 
