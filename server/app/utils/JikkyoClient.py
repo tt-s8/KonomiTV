@@ -619,7 +619,16 @@ class JikkyoClient:
                         text = comment,
                     ))
             comments.sort(key=lambda comment: comment.time)
-            return comments
+            # 前番組のログファイルと重なって同じコメントが2回入ることがあるため除去する
+            seen: set[tuple[float, str, str]] = set()
+            unique_comments: list[schemas.JikkyoComment] = []
+            for comment in comments:
+                key = (comment.time, comment.author, comment.text)
+                if key in seen:
+                    continue
+                seen.add(key)
+                unique_comments.append(comment)
+            return unique_comments
 
         comments = await asyncio.to_thread(read_local_comments)
         # ログフォルダ設定時は、コメント0件でもAPIへフォールバックしない (重複防止)
