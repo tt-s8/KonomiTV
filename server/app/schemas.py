@@ -820,6 +820,8 @@ class JikkyoComments(BaseModel):
     fetched_until_time: float | None = None
     # 実況チャンネル ID (ex: jk101、追いかけ再生で NX-Jikkyo へ先行接続するために使う)
     jikkyo_channel_id: str | None = None
+    # NicojCatch ローカルログから取得したかどうか (True の場合クライアントは API 先行取得を行わない)
+    is_local_log: bool = False
 
 class ThirdpartyAuthURL(BaseModel):
     authorization_url: str
