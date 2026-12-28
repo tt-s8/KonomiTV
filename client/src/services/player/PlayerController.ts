@@ -905,7 +905,7 @@ class PlayerController {
                                 this.chase_comment_close_sessions = null;
                             };
                             this.chase_comment_close_sessions = close_sessions;
-                            if (initial_comments.jikkyo_channel_id !== null) {
+                            if (initial_comments.jikkyo_channel_id !== null && initial_comments.is_local_log !== true) {
                                 watch_session = new WebSocket(
                                     `wss://nx-jikkyo.tsukumijima.net/api/v1/channels/${initial_comments.jikkyo_channel_id}/ws/watch`);
                                 watch_session.addEventListener('open', () => {
