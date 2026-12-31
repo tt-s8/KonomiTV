@@ -75,6 +75,15 @@ class PlayerController {
     // 視聴履歴の更新間隔 (秒)
     private static readonly WATCHED_HISTORY_UPDATE_INTERVAL = 10;
 
+    // Original HEVC 再生の先頭で発生したデコードエラーを再試行する回数
+    private static readonly ORIGINAL_HEVC_DECODE_RECOVERY_MAX_ATTEMPTS = 3;
+
+    // Original HEVC 再生で破損した先頭音声を避けるために進める秒数
+    private static readonly ORIGINAL_HEVC_DECODE_RECOVERY_SKIP_SECONDS = 2;
+
+    // 録画先頭のデコードエラーを回復対象とする再生位置の上限
+    private static readonly ORIGINAL_HEVC_DECODE_RECOVERY_START_WINDOW_SECONDS = 5;
+
     // DPlayer のインスタンス
     private player: DPlayer | null = null;
 
@@ -104,6 +113,12 @@ class PlayerController {
 
     // ビデオ視聴: 通信失敗時の保存版への切り替えが重複して走っているか
     private is_offline_fallback_in_progress = false;
+
+    // Original HEVC 再生の先頭で発生したデコードエラーに対する再試行状態
+    private original_hevc_decode_recovery_attempts = 0;
+    private original_hevc_decode_recovery_seek_seconds = 0;
+    private is_original_hevc_decode_recovery_in_progress = false;
+    private is_original_hevc_decode_recovery_exhausted = false;
 
     // setupPlayerContainerResizeHandler() で利用する ResizeObserver
     // 保持しておかないと disconnect() で ResizeObserver を止められない
@@ -1592,7 +1607,7 @@ class PlayerController {
                 ? this.player.options.video.quality[quality_index]
                 : null;
             const current_playback_rate = this.player.video.playbackRate ?? null;
-            const current_time = this.player.video.currentTime ?? null;
+            const current_time = event.seek_seconds ?? this.player.video.currentTime ?? null;
 
             // PlayerController 自身を破棄
             await this.destroy();
@@ -1611,6 +1626,7 @@ class PlayerController {
                 seek_seconds: this.playback_mode === 'Video' ? current_time : null,
             });
             is_player_restarting = false;
+            this.is_original_hevc_decode_recovery_in_progress = false;
 
             // プレイヤー側にイベントの発火元から送られたメッセージ (プレイヤーを再起動中である旨) を通知する
             // 再初期化により、作り直した DPlayer が再び this.player にセットされているはず
@@ -2396,14 +2412,73 @@ class PlayerController {
                     if (this.player === null || player_store.live_stream_status === 'Offline') {
                         return;
                     }
+                    const failed_player = this.player;
 
                     // すぐ再起動すると問題があるケースがあるので、少し待機する
                     await Utils.sleep(1);
 
+                    // 待機中にプレイヤーが切り替わった場合は、破棄済み動画のエラーを処理しない
+                    if (this.destroyed === true || this.player !== failed_player) {
+                        return;
+                    }
+
                     if (this.player.video.error) {
-                        console.error('\u001b[31m[PlayerController] HTMLVideoElement error event:', this.player.video.error);
+                        const media_error = this.player.video.error;
+                        console.error('\u001b[31m[PlayerController] HTMLVideoElement error event:', media_error);
+
+                        // Original HEVC の録画先頭で起きたデコードエラーだけ、少し先から再生を試みる
+                        const playback_position = this.getPlaybackPosition(failed_player.video.currentTime);
+                        const recovery_start_window_seconds =
+                            PlayerController.ORIGINAL_HEVC_DECODE_RECOVERY_START_WINDOW_SECONDS +
+                            this.original_hevc_decode_recovery_attempts *
+                                PlayerController.ORIGINAL_HEVC_DECODE_RECOVERY_SKIP_SECONDS;
+                        const is_original_hevc_decode_error = this.playback_mode === 'Video' &&
+                            player_store.is_offline_playback === false &&
+                            failed_player.type === 'mpegts' &&
+                            player_store.recorded_program.recorded_video.container_format === 'MPEG-TS' &&
+                            player_store.recorded_program.recorded_video.video_codec === 'H.265' &&
+                            media_error.code === 3 &&
+                            Number.isFinite(playback_position) &&
+                            playback_position <= recovery_start_window_seconds;
+                        if (is_original_hevc_decode_error === true) {
+                            // 同じエラーイベントが複数回届いた場合は、実行中の復旧を重ねない
+                            if (this.is_original_hevc_decode_recovery_in_progress === true ||
+                                this.is_original_hevc_decode_recovery_exhausted === true) {
+                                return;
+                            }
+
+                            // 規定回数を超えても再生できない場合は、停止して利用者に画質変更を案内する
+                            if (this.original_hevc_decode_recovery_attempts >=
+                                PlayerController.ORIGINAL_HEVC_DECODE_RECOVERY_MAX_ATTEMPTS) {
+                                this.is_original_hevc_decode_recovery_exhausted = true;
+                                failed_player.video.pause();
+                                failed_player.notice(
+                                    '動画の冒頭を読み飛ばしても再生できませんでした。別の画質を選択してください。',
+                                    -1,
+                                    undefined,
+                                    '#FF6F6A',
+                                );
+                                return;
+                            }
+
+                            // 再試行ごとに読み飛ばす位置を進め、破損した先頭データを繰り返し読まないようにする
+                            this.original_hevc_decode_recovery_attempts++;
+                            const recovery_seek_seconds = Math.max(
+                                playback_position + PlayerController.ORIGINAL_HEVC_DECODE_RECOVERY_SKIP_SECONDS,
+                                this.original_hevc_decode_recovery_seek_seconds +
+                                    PlayerController.ORIGINAL_HEVC_DECODE_RECOVERY_SKIP_SECONDS,
+                            );
+                            this.original_hevc_decode_recovery_seek_seconds = recovery_seek_seconds;
+                            this.is_original_hevc_decode_recovery_in_progress = true;
+                            player_store.event_emitter.emit('PlayerRestartRequired', {
+                                message: '動画の冒頭でデコードエラーが発生しました。少し先から再生を再開しています…',
+                                seek_seconds: recovery_seek_seconds,
+                            });
+                            return;
+                        }
+
                         player_store.event_emitter.emit('PlayerRestartRequired', {
-                            message: `再生中にエラーが発生しました。(Native: ${this.player.video.error.code}: ${this.player.video.error.message}) プレイヤーを再起動しています…`,
+                            message: `再生中にエラーが発生しました。(Native: ${media_error.code}: ${media_error.message}) プレイヤーを再起動しています…`,
                         });
                     } else {
                         // MediaError オブジェクトは場合によっては存在しないことがあるらしい…
