@@ -183,7 +183,7 @@ class PlayerController {
 
     // 絶対位置 (番組先頭からの秒数) へシークする
     // オリジナル画質は読み込み済み範囲外だとサーバーオフセット配信へ切り替える
-    private seekToAbsolute(target: number): void {
+    private seekToAbsolute(target: number, force_offset: boolean = false): void {
         if (this.player === null) return;
         if (this.player.type !== 'mpegts' && this.player.type !== 'mpeg2toh264') {
             this.player.seek(target);
@@ -195,7 +195,7 @@ class PlayerController {
         }
         const seekable_end = this.player.video.seekable.length > 0
             ? original_start + this.player.video.seekable.end(0) : original_start;
-        if (target >= original_start && target <= seekable_end) {
+        if (force_offset === false && target >= original_start && target <= seekable_end) {
             this.player.video.currentTime = target - original_start;
             this.player.danmaku?.seek();
             this.player.play();
@@ -2744,9 +2744,29 @@ class PlayerController {
 
                     // ライブ視聴時とは異なり、録画なので待たなくても再起動できる
                     if (this.player.video.error) {
-                        console.error('\u001b[31m[PlayerController] HTMLVideoElement error event:', this.player.video.error);
+                        const media_error = this.player.video.error;
+                        console.error('\u001b[31m[PlayerController] HTMLVideoElement error event:', media_error);
+                        // Original再生で壊れた音声パケットを踏んだ場合は、サーバーオフセット配信で少し先から再開する
+                        // クライアントシークだけでは壊れた先頭データが先にデコードされて再発するため
+                        const is_audio_decode_error = this.player.type === 'mpegts' &&
+                            player_store.is_offline_playback === false &&
+                            media_error.code === 3 &&
+                            media_error.message.includes('PIPELINE_ERROR_DECODE') &&
+                            media_error.message.includes('Failed to send audio packet for decoding');
+                        if (is_audio_decode_error === true &&
+                            this.original_mpegts_decode_recovery_attempts <
+                                PlayerController.ORIGINAL_MPEGTS_DECODE_RECOVERY_MAX_ATTEMPTS) {
+                            this.original_mpegts_decode_recovery_attempts++;
+                            const pos = this.getPlaybackPosition(this.player.video.currentTime);
+                            const target = Math.max(pos, this.original_mpegts_decode_recovery_seek_seconds) +
+                                PlayerController.ORIGINAL_MPEGTS_DECODE_RECOVERY_SKIP_SECONDS;
+                            this.original_mpegts_decode_recovery_seek_seconds = target;
+                            this.player.notice('デコードエラーが発生しました。少し先から再生を再開しています…');
+                            this.seekToAbsolute(target, true);
+                            return;
+                        }
                         player_store.event_emitter.emit('PlayerRestartRequired', {
-                            message: `再生中にエラーが発生しました。(Native: ${this.player.video.error.code}: ${this.player.video.error.message}) プレイヤーを再起動しています…`,
+                            message: `再生中にエラーが発生しました。(Native: ${media_error.code}: ${media_error.message}) プレイヤーを再起動しています…`,
                         });
                     } else {
                         // MediaError オブジェクトは場合によっては存在しないことがあるらしい…
