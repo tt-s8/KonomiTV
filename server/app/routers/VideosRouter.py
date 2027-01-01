@@ -26,7 +26,7 @@ from fastapi import (
     Response,
     status,
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from numpy.typing import NDArray
 from starlette.datastructures import Headers
 from tortoise import connections
@@ -44,6 +44,7 @@ from app.routers.UsersRouter import GetCurrentAdminUser
 from app.utils.DisconnectAwareFileResponse import DisconnectAwareFileResponse
 from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.JikkyoClient import JikkyoClient
+from app.utils.TSAudioFilter import filter_secondary_audio
 from app.utils.TSKeyFrameSeeker import TSKeyFrameSeeker
 
 
@@ -1150,6 +1151,9 @@ async def VideoDownloadAPI(
         description='オリジナル画質シーク用に、この再生位置以前のキーフレームから配信を開始する。',
         ge=0,
     )] = None,
+    audio: Annotated[str | None, Query(
+        description='secondary を指定すると副音声を主音声 PID に差し替えて配信する (Original 再生の副音声切替用)。',
+    )] = None,
 ):
     """
     指定された録画番組に対応する録画ファイルをダウンロードする。<br>
@@ -1218,6 +1222,22 @@ async def VideoDownloadAPI(
             file_size = min(snapshot_size, stat_result.st_size),
             # 終端が伸びても ETag が変わらないよう、セッションを識別する文字列から生成する
             etag_seed = f'recording-snapshot-{recorded_program.id}-{snapshot_session}',
+        )
+
+    # 副音声指定時は TS パケットをフィルタして配信する
+    if audio == 'secondary' and recorded_program.recorded_video.container_format == 'MPEG-TS':
+        offset = 0
+        if start_seconds is not None and start_seconds > 0:
+            def ComputeOffsetSecondary() -> int:
+                from pathlib import Path as FilePath
+                fp = FilePath(recorded_program.recorded_video.file_path)
+                stream_info = TSKeyFrameSeeker.findStreamInfo(fp)
+                base_dts = TSKeyFrameSeeker.findBaseDTS(fp, stream_info)
+                return TSKeyFrameSeeker.seek(fp, stream_info, start_seconds, base_dts, round(10 * 90000)).source_file_position
+            offset = await asyncio.to_thread(ComputeOffsetSecondary)
+        return StreamingResponse(
+            filter_secondary_audio(pathlib.Path(recorded_program.recorded_video.file_path), offset),
+            media_type = media_type,
         )
 
     # オリジナル画質シーク: 指定位置以前のキーフレームからを仮想ファイルとして配信する

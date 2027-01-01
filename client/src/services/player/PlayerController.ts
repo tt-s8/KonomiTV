@@ -183,6 +183,10 @@ class PlayerController {
 
     // 絶対位置 (番組先頭からの秒数) へシークする
     // オリジナル画質は読み込み済み範囲外だとサーバーオフセット配信へ切り替える
+    private getOriginalAudioParam(): string {
+        return new URLSearchParams(window.location.search).get('original_audio') === 'secondary' ? '&audio=secondary' : '';
+    }
+
     private seekToAbsolute(target: number, force_offset: boolean = false): void {
         if (this.player === null) return;
         if (this.player.type !== 'mpegts' && this.player.type !== 'mpeg2toh264') {
@@ -212,7 +216,7 @@ class PlayerController {
             this.player.danmaku?.seek();
         }, {once: true});
         this.player.switchVideo({
-            url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}`,
+            url: `${Utils.api_base_url}/videos/${usePlayerStore().recorded_program.id}/download?start_seconds=${Math.floor(target)}${this.getOriginalAudioParam()}`,
             type: this.player.type,
         });
         window.history.replaceState(null, '', url.toString());
@@ -684,9 +688,10 @@ class PlayerController {
                         const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
                         const start_byte = original_start > 0 && recorded_video.duration > 0
                             ? Math.floor(recorded_video.file_size * original_start / recorded_video.duration) : 0;
+                        const original_audio = new URLSearchParams(window.location.search).get('original_audio') === 'secondary' ? 'audio=secondary' : '';
                         const original_quality_url = recorded_video.status === 'Recording'
                             ? `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?snapshot_session=${crypto.randomUUID().split('-')[0]}`
-                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download${original_start > 0 ? `?start_seconds=${Math.floor(original_start)}` : ''}`;
+                            : `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/download?${[original_start > 0 ? `start_seconds=${Math.floor(original_start)}` : '', original_audio].filter(Boolean).join('&')}`;
                         qualities.push({
                             name: original_quality_name,
                             type: recorded_video.video_codec === 'MPEG-2' ? 'mpeg2toh264' : 'mpegts',
