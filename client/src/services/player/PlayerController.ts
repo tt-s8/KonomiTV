@@ -1676,6 +1676,24 @@ class PlayerController {
             </div>
         `);
         // PlayerRestartRequired イベントとは異なり、通知メッセージなしで即座に PlayerController を再起動する
+        // Original 再生 (mpegts.js) は音声トラック切替に未対応のため、
+        // 音声設定のクリックを拾ってサーバー側フィルタ付き URL へ切り替える
+        this.player.container.addEventListener('click', (event) => {
+            if (this.player === null || (this.player.type !== 'mpegts' && this.player.type !== 'mpeg2toh264')) return;
+            const item = (event.target as HTMLElement).closest('.dplayer-setting-audio-item');
+            if (item === null || item.classList.contains('dplayer-setting-audio-item--disabled')) return;
+            const items = Array.from(this.player.container.querySelectorAll('.dplayer-setting-audio-item'));
+            const is_secondary = items.indexOf(item) >= 1;
+            const url = new URL(window.location.href);
+            if (is_secondary) {
+                url.searchParams.set('original_audio', 'secondary');
+            } else {
+                url.searchParams.delete('original_audio');
+            }
+            window.history.replaceState(null, '', url.toString());
+            const original_start = Number(new URLSearchParams(window.location.search).get('original_start') ?? 0);
+            this.seekToAbsolute(original_start + this.player.video.currentTime, true);
+        });
         this.player.container.querySelector('.dplayer-player-restart-icon')!.addEventListener('click', async () => {
 
             // 現在の再生画質・再生速度・再生位置を取得
